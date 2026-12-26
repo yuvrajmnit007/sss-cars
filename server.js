@@ -34,6 +34,8 @@ app.use((e, r, s, next) => {
   });
 });
 const server = app.listen(3000);
+if (role === "gateway") (await import("./services/live.js")).proxyLive(server);
+if (app.locals.upgrade) server.on("upgrade", app.locals.upgrade);
 process.once("SIGTERM", async () => {
   setTimeout(() => process.exit(1), 8500).unref();
   const closed = new Promise((resolve) => server.close(resolve));

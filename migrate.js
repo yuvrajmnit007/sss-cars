@@ -69,7 +69,7 @@ if (env.DEMO === "true")
     const src =
       "https://images.unsplash.com/photo-" + img + "?w=900&q=82&fit=crop";
     await query(
-      "insert into cars(name,kind,fuel,gear,seats,price,units,images) values($1,$2,$3,$4,$5,$6,$8,$7) on conflict do nothing",
+      "insert into cars(name,kind,fuel,gear,seats,price,units,images,hourly,daytime,nightly) values($1,$2,$3,$4,$5,$6,$8,$7,ceil($6::int*.10),ceil($6::int*.65),ceil($6::int*.55)) on conflict do nothing",
       [
         name,
         kind,

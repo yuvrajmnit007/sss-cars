@@ -1,4 +1,28 @@
 import { query, tx, admin, check, login, dates, expire } from "../lib.js";
+import { live } from "./live.js";
+import { estimate } from "../web/rates.js";
+async function sendChat(user, id, body) {
+  return tx(async (c) => {
+    const [b] = await query(
+      "select status from bookings where id=$1 and (customer=$2 or $3) for update",
+      [id, user.id, user.admin],
+      c,
+    );
+    check(b, "Unknown request", 404);
+    check(
+      ["requested", "approved", "active", "paid"].includes(b.status),
+      "This conversation has closed",
+      409,
+    );
+    return (
+      await query(
+        "insert into chat(booking,sender,body) values($1,$2,$3) returning id,body,created,true as mine",
+        [id, user.id, message(body)],
+        c,
+      )
+    )[0];
+  });
+}
 const message = (value) => {
   check(
     typeof value === "string" &&
@@ -28,18 +52,19 @@ async function owned(r, c) {
   check(b, "Unknown request", 404);
   return b;
 }
-const summary = `select b.id,b.car,b.start_at,b.end_at,b.status,b.rent,b.notes,b.requested_at,b.unit,b.phone,c.name,c.images[1] as image,u.email,u.name as driver,
+const summary = `select b.id,b.car,b.start_at,b.end_at,b.status,b.rent,b.breakdown,b.handed_at,b.notes,b.requested_at,b.unit,b.phone,c.name,c.images[1] as image,u.email,u.name as driver,
  (select count(*)::int from documents d where d.booking=b.id) as docs,
  (select count(*)::int from chat m where m.booking=b.id and m.sender<>$1 and not seen) as unread,
  (select body from chat m where m.booking=b.id order by id desc limit 1) as preview
  from bookings b join cars c on b.car=c.id join users u on b.customer=u.id
  where b.customer=$1 or $2 order by (b.status='requested') desc,b.requested_at desc`;
-export default (app) => {
+export default async (app) => {
   setInterval(() => expire().catch(console.error), 15000);
   app.use("/api/bookings", (r, s, next) => {
     login(r);
     next();
   });
+  await live(app, sendChat);
   app.get("/api/bookings", async (r, s) =>
     s.json(await query(summary, [r.user.id, r.user.admin])),
   );
@@ -78,6 +103,7 @@ export default (app) => {
         );
         check(vehicle, "Car unavailable", 409);
         const units = await free(c, car, start, end);
+        const quote = estimate(vehicle, start, end);
         const [open] = await query(
           "select count(*)::int as total from bookings where customer=$1 and car=$2 and status='requested' and tstzrange(start_at,end_at)&&tstzrange($3,$4)",
           [r.user.id, car, start, end],
@@ -91,20 +117,21 @@ export default (app) => {
         const requests = [];
         for (let i = 0; i < quantity; i++) {
           const [b] = await query(
-            "insert into bookings(customer,car,start_at,end_at,rent,phone,unit,status) values($1,$2,$3,$4,$5,$6,$7,'requested') returning id,status",
+            "insert into bookings(customer,car,start_at,end_at,rent,phone,unit,status,breakdown) values($1,$2,$3,$4,$5,$6,$7,'requested',$8) returning id,status",
             [
               r.user.id,
               car,
               start,
               end,
-              vehicle.price * days,
+              quote.total,
               "+91" + phone.slice(-10),
               units[i],
+              JSON.stringify(quote.parts),
             ],
             c,
           );
           await query(
-            "insert into chat(booking,sender,body) values($1,$2,$3)",
+            "insert into chat(booking,sender,body,introduction) values($1,$2,$3,true)",
             [b.id, r.user.id, body],
             c,
           );
@@ -130,18 +157,7 @@ export default (app) => {
         "update chat set seen=true where booking=$1 and sender<>$2 and id<=$3",
         [b.id, r.user.id, r.body.read],
       );
-    else {
-      check(
-        ["requested", "approved", "active", "paid"].includes(b.status),
-        "This conversation has closed",
-        409,
-      );
-      await query("insert into chat(booking,sender,body) values($1,$2,$3)", [
-        b.id,
-        r.user.id,
-        message(r.body.message),
-      ]);
-    }
+    else await sendChat(r.user, b.id, r.body.message);
     s.json({});
   });
   app.post("/api/bookings/:id", async (r, s) => {
@@ -198,13 +214,41 @@ export default (app) => {
             409,
           );
         }
-        if (action === "handover")
+        if (action === "handover") {
+          check(originals === true, "Check both original documents first");
+          const now = Date.now(),
+            opens = +b.start_at - 900000;
           check(
-            originals === true &&
-              Date.now() >= +b.start_at - 900000 &&
-              Date.now() < +b.end_at,
-            "Verify originals within the pickup window",
+            now >= opens,
+            "Handover opens " +
+              new Date(opens).toLocaleString("en-IN", {
+                timeZone: "Asia/Kolkata",
+              }) +
+              " IST",
+            409,
           );
+          check(
+            now < +b.end_at,
+            "Return time has passed. Create a new booking.",
+            409,
+          );
+          await query("select id from cars where id=$1 for update", [b.car], c);
+          const [prior] = await query(
+            "select 1 from bookings where car=$1 and unit=$2 and id<>$3 and (status='active' or (status in ('paid','approved') and tstzrange(start_at,end_at)&&tstzrange(now(),$4)))",
+            [b.car, b.unit, b.id, b.end_at],
+            c,
+          );
+          check(
+            !prior,
+            "This vehicle has a prior booking. Record its return before handover.",
+            409,
+          );
+          await query(
+            "update bookings set handed_at=now(),start_at=least(start_at,now()) where id=$1",
+            [b.id],
+            c,
+          );
+        }
         check(typeof notes === "string" && notes.length < 500);
         if (action === "complete" || action === "reject")
           check(notes.trim(), "Provide inspection or rejection notes");

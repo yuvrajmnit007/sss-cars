@@ -48,3 +48,54 @@ alter table inbox add column if not exists email_attempt timestamptz;
 create index if not exists pending_events on outbox(id) where not sent;
 create index if not exists customer_messages on inbox(customer,id);
 commit;
+begin;
+alter table chat add column if not exists introduction boolean default false;
+alter table bookings add column if not exists handed_at timestamptz;
+alter table bookings add column if not exists breakdown jsonb;
+alter table cars add column if not exists hourly int;
+alter table cars add column if not exists daytime int;
+alter table cars add column if not exists nightly int;
+update cars set hourly=ceil(price*.10),daytime=ceil(price*.65),nightly=ceil(price*.55) where hourly is null;
+create table if not exists alerts(
+ id bigserial primary key, recipient uuid not null references users, booking uuid references bookings,
+ kind text not null, message_id bigint references chat, created timestamptz default now(), seen boolean default false
+);
+create index if not exists recipient_alerts on alerts(recipient,id desc);
+create or replace function push_alert() returns trigger language plpgsql as $$
+begin
+ perform pg_notify('sss_alerts',new.id::text);
+ return new;
+end $$;
+create or replace trigger alert_event after insert on alerts for each row execute function push_alert();
+create or replace function booking_alert() returns trigger language plpgsql as $$
+begin
+ if new.status is distinct from old.status then
+  if new.status in ('requested','cancelled','expired') then
+   insert into alerts(recipient,booking,kind) select id,new.id,new.status from users where admin;
+  end if;
+  if new.status<>'requested' then
+   insert into alerts(recipient,booking,kind) values(new.customer,new.id,new.status);
+  end if;
+ end if;
+ return new;
+end $$;
+create or replace trigger booking_alert_event after insert or update on bookings for each row execute function booking_alert();
+create or replace function chat_alert() returns trigger language plpgsql as $$
+declare owner_id uuid;
+begin
+ select customer into owner_id from bookings where id=new.booking;
+ if new.sender=owner_id then
+  insert into alerts(recipient,booking,kind,message_id) select id,new.booking,'message',new.id from users where admin;
+ else
+  insert into alerts(recipient,booking,kind,message_id) values(owner_id,new.booking,'reply',new.id);
+ end if;
+ return new;
+end $$;
+create or replace trigger chat_alert_event after insert on chat for each row when (not new.introduction) execute function chat_alert();
+create or replace function doc_alert() returns trigger language plpgsql as $$
+begin
+ insert into alerts(recipient,booking,kind) select id,new.booking,'documents' from users where admin;
+ return new;
+end $$;
+create or replace trigger doc_alert_event after insert or update on documents for each row when (new.kind='identity') execute function doc_alert();
+commit;

@@ -5,13 +5,13 @@ export default (app, cache) => {
       admin(r);
       return s.json(await query("select * from cars order by name"));
     }
-    let cars = JSON.parse(await cache.get("catalog-v2").catch(() => null));
+    let cars = JSON.parse(await cache.get("catalog-v3").catch(() => null));
     if (!cars) {
       cars = await query(
         "select * from cars where state='available' order by name",
       );
       await cache
-        .set("catalog-v2", JSON.stringify(cars), { EX: 45 })
+        .set("catalog-v3", JSON.stringify(cars), { EX: 45 })
         .catch(() => {});
     }
     if (r.query.start || r.query.end) dates(r.query);
@@ -52,6 +52,9 @@ export default (app, cache) => {
       gear,
       seats,
       price,
+      hourly = Math.ceil(price * 0.1),
+      daytime = Math.ceil(price * 0.65),
+      nightly = Math.ceil(price * 0.55),
       units,
       state,
       uploads = [],
@@ -60,14 +63,14 @@ export default (app, cache) => {
       [name, kind, fuel, gear].every(
         (v) => typeof v === "string" && v.trim() && v.length < 90,
       ) &&
-        [seats, price, units].every(
+        [seats, price, units, hourly, daytime, nightly].every(
           (v) => Number.isInteger(v) && v >= 0 && v <= 1000000,
         ) &&
         units >= 1 &&
         units <= 50 &&
         seats > 0 &&
         seats <= 20 &&
-        price > 0 &&
+        Math.min(price, hourly, daytime, nightly) > 0 &&
         ["available", "maintenance", "removed"].includes(state) &&
         Array.isArray(uploads) &&
         uploads.length <= 6,
@@ -107,21 +110,34 @@ export default (app, cache) => {
         );
       if (!images.length) images = old?.images;
       check(images?.length, "Add at least one photo");
-      const args = [name, kind, fuel, gear, seats, price, units, state, images];
+      const args = [
+        name,
+        kind,
+        fuel,
+        gear,
+        seats,
+        price,
+        units,
+        state,
+        images,
+        hourly,
+        daytime,
+        nightly,
+      ];
       if (id)
         await query(
-          "update cars set name=$1,kind=$2,fuel=$3,gear=$4,seats=$5,price=$6,units=$7,state=$8,images=$9 where id=$10",
+          "update cars set name=$1,kind=$2,fuel=$3,gear=$4,seats=$5,price=$6,units=$7,state=$8,images=$9,hourly=$10,daytime=$11,nightly=$12 where id=$13",
           [...args, id],
           c,
         );
       else
         await query(
-          "insert into cars(name,kind,fuel,gear,seats,price,units,state,images) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          "insert into cars(name,kind,fuel,gear,seats,price,units,state,images,hourly,daytime,nightly) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
           args,
           c,
         );
     });
-    await cache.del("catalog-v2").catch(() => {});
+    await cache.del("catalog-v3").catch(() => {});
     s.json({});
   });
 };
