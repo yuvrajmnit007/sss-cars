@@ -15,6 +15,7 @@ export default (app) => {
   });
   app.post("/api/bookings", async (r, s) => {
     login(r);
+    check(!r.user.admin, "Use a customer account", 403);
     const { car, start, end } = r.body,
       days = dates(r.body);
     s.json(

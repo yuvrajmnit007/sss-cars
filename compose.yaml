@@ -94,6 +94,8 @@ services:
     environment:
       <<: *db
       ROLE: notifications
+      SMS_URL: ${SMS_URL:-}
+      SMS_TOKEN: ${SMS_TOKEN:-}
       SMTP_URL: ${SMTP_URL}
       MAIL_FROM: ${MAIL_FROM}
 volumes:

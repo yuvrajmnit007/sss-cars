@@ -34,7 +34,7 @@ export default (app) => {
       "session",
       jwt.sign({ id: u.id, admin: u.admin }, env.JWT_KEY, { expiresIn: "8h" }),
       { ...options, maxAge: 28800000 },
-    ).json({ name: u.name, email, admin: u.admin });
+    ).json({ name: u.name, email, phone: u.phone, admin: u.admin });
   });
   app.post("/api/auth/logout", (r, s) =>
     s.clearCookie("session", options).json({}),
@@ -43,9 +43,10 @@ export default (app) => {
     s.json(
       r.user
         ? (
-            await query("select name,email,admin from users where id=$1", [
-              r.user.id,
-            ])
+            await query(
+              "select name,email,admin,phone from users where id=$1",
+              [r.user.id],
+            )
           )[0]
         : null,
     ),
@@ -54,7 +55,16 @@ export default (app) => {
     login(r);
     const name = String(r.body.name || "").trim();
     check(name && name.length < 100);
-    await query("update users set name=$1 where id=$2", [name, r.user.id]);
+    const phone = String(r.body.phone || "").trim();
+    check(
+      !phone || /^\+[1-9]\d{7,14}$/.test(phone),
+      "Include country code, digits only after +",
+    );
+    await query("update users set name=$1,phone=$3 where id=$2", [
+      name,
+      r.user.id,
+      phone || null,
+    ]);
     s.json({});
   });
 };

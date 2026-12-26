@@ -37,23 +37,52 @@ async function worker() {
         });
         await query("update outbox set sent=true where id=$1", [e.id]);
       }
-      if (mail)
-        for (const e of await query(
-          "select i.*,u.email from inbox i join users u on u.id=i.customer where not emailed order by i.id limit 20",
-        )) {
-          await mail.sendMail({
-            from: env.MAIL_FROM,
-            to: e.email,
-            subject: "SSS Cars • Booking update",
-            text:
-              "Booking " +
-              e.booking +
-              " is now " +
-              e.status +
-              ". Sign in to view your trip.",
-          });
-          await query("update inbox set emailed=true where id=$1", [e.id]);
+      for (const channel of ["sms", "email"]) {
+        if (channel === "sms" ? !(env.SMS_URL && env.SMS_TOKEN) : !mail)
+          continue;
+        const flag = channel === "sms" ? "sms_sent" : "emailed";
+        const attempt = channel + "_attempt";
+        const batch =
+          await query(`update inbox set ${attempt}=now() where id in (
+        select id from inbox where not ${flag} and created>now()-interval '24 hours'
+        and (${attempt} is null or ${attempt}<now()-interval '10 minutes')
+        order by id limit 5 for update skip locked) returning *`);
+        for (const e of batch) {
+          const [u] = await query("select phone,email from users where id=$1", [
+            e.customer,
+          ]);
+          const text =
+            "SSS Cars booking " +
+            e.booking.slice(0, 8) +
+            " is now " +
+            e.status +
+            ". Sign in to view your trip.";
+          try {
+            if (channel === "email")
+              await mail.sendMail({
+                from: env.MAIL_FROM,
+                to: u.email,
+                subject: "SSS Cars • Booking update",
+                text,
+              });
+            else if (u.phone) {
+              const response = await fetch(env.SMS_URL, {
+                method: "POST",
+                headers: {
+                  "Content-Type": "application/json",
+                  Authorization: "Bearer " + env.SMS_TOKEN,
+                },
+                body: JSON.stringify({ to: u.phone, text, eventId: e.id }),
+                signal: AbortSignal.timeout(5000),
+              });
+              if (!response.ok) throw Error("SMS delivery failed");
+            }
+            await query(`update inbox set ${flag}=true where id=$1`, [e.id]);
+          } catch {
+            console.error(channel, "delivery failed", e.id);
+          }
         }
+      }
     } catch (e) {
       console.error(e.message);
     }

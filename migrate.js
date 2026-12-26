@@ -12,16 +12,16 @@ await query(
 if (env.DEMO === "true")
   for (const [name, kind, fuel, gear, seats, price, img] of [
     [
-      "BMW M4",
-      "Coupe",
+      "BMW 3 Series",
+      "Sedan",
       "Petrol",
       "Automatic",
-      4,
+      5,
       5900,
       "1555215695-3004980ad54e",
     ],
     [
-      "Audi R8",
+      "Mercedes-AMG GT",
       "Coupe",
       "Petrol",
       "Automatic",
@@ -39,16 +39,16 @@ if (env.DEMO === "true")
       "1584345604476-8ec5e12e42dd",
     ],
     [
-      "Mercedes-Benz",
-      "Sedan",
-      "Diesel",
+      "Tesla Roadster",
+      "Coupe",
+      "Electric",
       "Automatic",
-      5,
+      2,
       4900,
       "1617788138017-80ad40651399",
     ],
     [
-      "Jeep Wrangler",
+      "Dodge Durango",
       "SUV",
       "Diesel",
       "Manual",
@@ -65,7 +65,20 @@ if (env.DEMO === "true")
       5500,
       "1560958089-b8a1929cea89",
     ],
-  ])
+  ]) {
+    const src =
+      "https://images.unsplash.com/photo-" + img + "?w=900&q=82&fit=crop";
+    const previous = {
+      "BMW 3 Series": "BMW M4",
+      "Mercedes-AMG GT": "Audi R8",
+      "Tesla Roadster": "Mercedes-Benz",
+      "Dodge Durango": "Jeep Wrangler",
+    };
+    if (previous[name])
+      await query(
+        "update cars set name=$1,kind=$2,fuel=$3,seats=$4 where name=$5 and images[1]=$6",
+        [name, kind, fuel, seats, previous[name], src],
+      );
     await query(
       "insert into cars(name,kind,fuel,gear,seats,price,deposit,images) values($1,$2,$3,$4,$5,$6,5000,$7) on conflict do nothing",
       [
@@ -78,4 +91,5 @@ if (env.DEMO === "true")
         ["https://images.unsplash.com/photo-" + img + "?w=900&q=82&fit=crop"],
       ],
     );
+  }
 await db.end();

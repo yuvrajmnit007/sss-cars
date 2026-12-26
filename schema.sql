@@ -23,3 +23,9 @@ begin
 end $$;
 create or replace trigger booking_event after insert or update on bookings for each row execute function enqueue();
 alter table bookings add column if not exists refund_status text;
+alter table users add column if not exists phone text;
+alter table inbox add column if not exists sms_sent boolean default false;
+alter table inbox add column if not exists sms_attempt timestamptz;
+alter table inbox add column if not exists email_attempt timestamptz;
+create index if not exists pending_events on outbox(id) where not sent;
+create index if not exists customer_messages on inbox(customer,id);
