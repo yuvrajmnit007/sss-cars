@@ -19,7 +19,11 @@ async function call(path, data, cookie = "") {
 }
 test("local demo booking lifecycle, race and access controls", async () => {
   process.loadEnvFile();
-  assert.equal((await call("payments/mode")).body.demo, true);
+  assert.equal(
+    (await (await fetch(new URL("/health", base))).json()).demo,
+    true,
+  );
+  assert.equal((await call("payments/mode")).code, 404);
   const account = await call("auth/register", {
     name: "Test driver",
     email: crypto.randomUUID() + "@example.com",
@@ -48,7 +52,7 @@ test("local demo booking lifecycle, race and access controls", async () => {
     gear: "Manual",
     fuel: "Petrol",
     price: 1000,
-    deposit: 2000,
+    units: 2,
     seats: 5,
     uploads: [image],
     state: "available",
@@ -61,55 +65,116 @@ test("local demo booking lifecycle, race and access controls", async () => {
     start: new Date(Date.now() + 300000),
     end: new Date(Date.now() + 3600000),
   };
-  const now = Date.now();
-  const results = await Promise.all(
-    Array.from({ length: 24 }, () => user("bookings", trip)),
-  );
-  console.log("24 concurrent holds in ms", Date.now() - now);
-  assert.equal(results.filter((r) => r.code === 409).length, 23);
-  const { id } = results.find((r) => r.code === 200).body;
-  assert.equal((await user("payments/order", { id })).code, 409);
+  Object.assign(trip, {
+    phone: "9876543210",
+    message: "Can I pick up in Jaipur?",
+  });
+  const other = await call("auth/register", {
+    name: "Second customer",
+    email: crypto.randomUUID() + "@example.com",
+    password: crypto.randomUUID(),
+  });
+  const guest = (path, data) => call(path, data, other.cookie);
+  const docs = { licence: image, identity: image };
+  const available = async () =>
+    (
+      await user(
+        "fleet?" +
+          new URLSearchParams({
+            start: trip.start.toISOString(),
+            end: trip.end.toISOString(),
+          }),
+      )
+    ).body.find((c) => c.id === car.id);
+  assert.equal((await user("bookings", { ...trip, phone: "" })).code, 400);
+  const pair = await user("bookings", { ...trip, quantity: 2 });
+  assert.equal(pair.code, 200, JSON.stringify(pair.body));
+  const [a, b] = pair.body;
+  assert.equal((await user("bookings", trip)).code, 409);
+  const [d] = (await guest("bookings", trip)).body;
+  assert.equal((await available()).available, 2);
+  const chat = "bookings/" + a.id + "/chat";
+  assert.equal((await guest(chat)).code, 404);
+  assert.equal((await guest(chat, { message: "Hi" })).code, 404);
+  const listing = (await admin("bookings")).body.find((t) => t.id === a.id);
+  assert.equal(listing.phone, "+919876543210");
+  assert.equal(listing.unread, 1);
+  assert.equal(listing.preview, trip.message);
   assert.equal(
-    (await user("documents/" + id, { licence: image, identity: image })).code,
+    (await admin(chat, { message: "Yes, please upload your documents" })).code,
     200,
   );
-  assert.equal((await user("documents/" + id + "/identity")).code, 403);
-  assert.equal((await admin("documents/" + id + "/identity")).code, 200);
-  assert.equal((await user("payments/order", { id })).body.amount, 300000);
-  for (let i = 0; i < 2; i++)
-    assert.equal((await user("payments/verify", { id })).code, 200);
-  const path = "bookings/" + id;
-  assert.equal((await user(path, { action: "approve" })).code, 403);
+  assert.equal((await user(chat)).body.length, 2);
   assert.equal(
-    (await admin(path, { action: "handover", originals: true })).code,
-    409,
+    (await user("bookings/" + a.id, { action: "approve" })).code,
+    403,
   );
-  assert.equal((await admin(path, { action: "approve" })).code, 200);
-  assert.equal((await admin(path, { action: "handover" })).code, 400);
-  assert.equal(
-    (await admin(path, { action: "handover", originals: true })).code,
-    200,
+  const approve = (t) => admin("bookings/" + t.id, { action: "approve" });
+  assert.equal((await approve(a)).code, 409);
+  for (const t of [a, b, d])
+    assert.equal(
+      (await (t === d ? guest : user)("documents/" + t.id, docs)).code,
+      200,
+    );
+  assert.equal((await user("documents/" + a.id + "/identity")).code, 403);
+  assert.equal((await admin("documents/" + a.id + "/identity")).code, 200);
+  const results = await Promise.all([a, b, d].map(approve));
+  console.log(
+    "Simultaneous approvals",
+    results.map((r) => r.code),
   );
+  assert.deepEqual(results.map((r) => r.code).sort(), [200, 200, 409]);
+  assert.deepEqual(
+    results
+      .filter((r) => r.code === 200)
+      .map((r) => r.body.unit)
+      .sort(),
+    [1, 2],
+  );
+  const booked = await available();
+  assert.equal(booked.available, 0);
+  assert.equal(booked.calendar.length, 2);
+  assert.equal(booked.calendar[0].end_at, trip.end.toISOString());
+  assert.equal((await user("bookings", trip)).code, 409);
+  const later = await user("bookings", {
+    ...trip,
+    start: trip.end,
+    end: new Date(+trip.end + 3600000),
+    quantity: 2,
+  });
+  assert.equal(later.code, 200);
+  for (const t of later.body) {
+    assert.equal((await user("documents/" + t.id, docs)).code, 200);
+    assert.equal((await approve(t)).code, 200);
+    assert.equal(
+      (await user("bookings/" + t.id, { action: "cancel" })).code,
+      200,
+    );
+  }
+  const declined = [a, b, d][results.findIndex((r) => r.code === 409)];
   assert.equal(
     (
-      await admin(path, {
-        action: "complete",
-        fee: 200,
-        notes: "Test inspection",
+      await admin("bookings/" + declined.id, {
+        action: "reject",
+        notes: "No vehicles",
       })
-    ).body.refund_due,
-    1800,
-  );
-  assert.equal(
-    (await admin("payments/refund", { id })).body.status,
-    "processed",
-  );
-  assert.equal((await admin("payments/refund", { id })).code, 409);
-  const next = await user("bookings", trip);
-  assert.equal(
-    (await user("bookings/" + next.body.id, { action: "cancel" })).code,
+    ).code,
     200,
   );
+  for (const t of [a, b, d].filter((x) => x !== declined)) {
+    const path = "bookings/" + t.id;
+    assert.equal((await admin(path, { action: "handover" })).code, 400);
+    assert.equal(
+      (await admin(path, { action: "handover", originals: true })).code,
+      200,
+    );
+    assert.equal(
+      (await admin(path, { action: "complete", notes: "Inspection done" }))
+        .code,
+      200,
+    );
+  }
+  assert.equal((await available()).available, 2);
   assert.equal(
     (await admin("fleet", { ...car, state: "removed", uploads: [] })).code,
     200,

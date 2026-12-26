@@ -47,7 +47,7 @@ export default (app) => {
     s.json(
       (
         await query(
-          `select count(*) filter(where status='requested')::int as pending,
+          `select count(*) filter(where status='requested' or exists(select from chat where booking=b.id and sender<>$1 and not seen))::int as attention,
  count(*) filter(where exists(select from chat where booking=b.id and sender<>$1 and not seen))::int as unread
  from bookings b where customer=$1 or $2`,
           [r.user.id, r.user.admin],

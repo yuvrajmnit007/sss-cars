@@ -16,21 +16,60 @@ import {
   SlidersHorizontal,
   ChevronRight,
   ShieldCheck,
+  MessageCircle,
+  Phone,
+  Mail,
+  Camera,
+  Send,
+  Clock,
+  Check,
 } from "lucide-react";
 import "@fontsource-variable/manrope";
 import "./style.css";
 const money = (n) => "₹" + Number(n).toLocaleString("en-IN"),
   date = (d) =>
     new Date(d).toLocaleString("en-IN", {
+      timeZone: "Asia/Kolkata",
       dateStyle: "medium",
       timeStyle: "short",
     });
-const initial = (days) => {
-  const d = new Date(Date.now() + days * 86400000);
-  d.setHours(10, 0, 0, 0);
-  return new Date(+d - d.getTimezoneOffset() * 60000)
-    .toISOString()
-    .slice(0, 16);
+const stamp = (value) => Date.parse(value + "+05:30");
+const local = (value) => new Date(value + 19800000).toISOString().slice(0, 16);
+const initial = (days) =>
+  local(Date.now() + days * 86400000).slice(0, 10) + "T10:00";
+const short = (value) =>
+  new Date(value).toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  });
+function slots(car, start, end) {
+  const calendar = car.calendar || [];
+  const busy = calendar.filter(
+    (b) =>
+      Date.parse(b.start_at) < stamp(end) &&
+      Date.parse(b.end_at) > stamp(start),
+  );
+  const count = car.units - new Set(busy.map((b) => b.unit)).size;
+  const duration = stamp(end) - stamp(start);
+  let next = Infinity;
+  for (let unit = 1; unit <= car.units; unit++) {
+    let time = stamp(start);
+    for (const b of calendar.filter((b) => b.unit === unit)) {
+      if (Date.parse(b.start_at) >= time + duration) break;
+      time = Math.max(time, Date.parse(b.end_at));
+    }
+    next = Math.min(next, time);
+  }
+  return { count, busy, next, duration };
+}
+const contacts = {
+  phone: "+91 00000 00000",
+  email: "hello@ssscars.example",
+  instagram: "sss_cars_jaipur_example",
 };
 const toFile = (f) =>
   new Promise((resolve, reject) => {
@@ -56,15 +95,14 @@ async function api(path, data) {
   return result;
 }
 const status = {
-  held: "Reserved • awaiting payment",
-  paid: "Paid • under review",
-  approved: "Ready for pickup",
+  requested: "Awaiting confirmation",
+  paid: "Review required",
+  approved: "Confirmed",
   active: "On the road",
   completed: "Returned",
-  rejected: "Documents rejected",
+  rejected: "Declined",
   cancelled: "Cancelled",
-  expired: "Hold expired",
-  late_payment: "Late payment • refund due",
+  expired: "Expired",
 };
 function App() {
   const [user, setUser] = useState(),
@@ -73,7 +111,52 @@ function App() {
     [modal, show] = useState(),
     [error, fail] = useState(""),
     [busy, setBusy] = useState(false),
-    [demo, setDemo] = useState(true);
+    [counts, setCounts] = useState({}),
+    [focus, setFocus] = useState(),
+    [quantity, setQuantity] = useState(1);
+  const phoneRef = React.useRef("");
+  useEffect(() => {
+    if (!user) return;
+    let active = true;
+    const sync = async () => {
+      try {
+        const [summary, list] = await Promise.all([
+          api("bookings/counts"),
+          page === "Trips" ? api("bookings") : null,
+        ]);
+        if (active) {
+          setCounts(summary);
+          if (list) setTrips(list);
+        }
+      } catch (e) {
+        if (active) fail(e.message);
+      }
+    };
+    sync();
+    const timer = setInterval(sync, 5000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [user, page]);
+  useEffect(() => {
+    if (page !== "Explore") return;
+    let active = true;
+    const timer = setInterval(async () => {
+      try {
+        const latest = await api("fleet");
+        if (active) {
+          setCars(latest);
+          select((prev) => latest.find((c) => c.id === prev?.id));
+        }
+      } catch {}
+    }, 15000);
+    return () => {
+      active = false;
+      clearInterval(timer);
+    };
+  }, [page]);
+
   const [start, from] = useState(initial(1)),
     [end, until] = useState(initial(3)),
     [filter, setFilter] = useState({}),
@@ -82,10 +165,11 @@ function App() {
     [selected, select] = useState(),
     [image, setImage] = useState(0),
     [searched, setSearched] = useState(false);
-  const days = Math.ceil((Date.parse(end) - Date.parse(start)) / 86400000);
+  const availability = selected?.units ? slots(selected, start, end) : {};
+  const days = Math.ceil((stamp(end) - stamp(start)) / 86400000);
   const schedule = () => ({
-    start: new Date(start).toISOString(),
-    end: new Date(end).toISOString(),
+    start: new Date(stamp(start)).toISOString(),
+    end: new Date(stamp(end)).toISOString(),
   });
   async function run(fn) {
     fail("");
@@ -111,9 +195,9 @@ function App() {
   }
   useEffect(() => {
     run(async () => {
-      setUser(await api("auth/me"));
-      setDemo((await api("payments/mode")).demo);
-      await load("Explore");
+      const me = await api("auth/me");
+      setUser(me);
+      await load(me?.admin ? "Trips" : "Explore");
     });
     const escape = (e) => {
       if (e.key === "Escape") {
@@ -136,41 +220,20 @@ function App() {
         ) &&
         (!filter.price || c.price <= Number(filter.price)),
     )
-    .sort((a, b) =>
-      filter.sort === "Lowest price"
+    .sort((a, b) => {
+      if (searched) {
+        const diff =
+          Number(slots(b, start, end).count > 0) -
+          Number(slots(a, start, end).count > 0);
+        if (diff) return diff;
+      }
+      return filter.sort === "Lowest price"
         ? a.price - b.price
         : filter.sort === "Highest price"
           ? b.price - a.price
-          : 0,
-    );
-  async function payment(id) {
-    const order = await api("payments/order", { id });
-    const verify = async (data) => {
-      await api("payments/verify", { ...data, id });
-      await load("Trips");
-    };
-    if (order.demo) return verify({});
-    if (!window.Razorpay)
-      await new Promise((ok, bad) => {
-        const script = document.createElement("script");
-        script.src = "https://checkout.razorpay.com/v1/checkout.js";
-        script.onload = ok;
-        script.onerror = () => bad(Error("Cannot load Razorpay"));
-        document.body.appendChild(script);
-      });
-    new window.Razorpay({
-      ...order,
-      currency: "INR",
-      name: "SSS Cars",
-      handler: (data) => run(() => verify(data)),
-    }).open();
-  }
-  const total = (k) =>
-    money(
-      trips
-        .filter((t) => t.status === "completed")
-        .reduce((a, t) => a + t[k], 0),
-    );
+          : 0;
+    });
+  const badge = user?.admin ? counts.attention : counts.unread;
   return (
     <>
       <header>
@@ -189,7 +252,8 @@ function App() {
             className={page === "Trips" ? "on" : ""}
             onClick={() => go("Trips")}
           >
-            {user?.admin ? "Bookings" : "My trips"}
+            {user?.admin ? "Requests" : "My trips"}
+            {user && badge > 0 && <span className="badge">{badge}</span>}
           </button>
           {user?.admin ? (
             <button onClick={() => go("Manage fleet")}>Fleet</button>
@@ -198,6 +262,9 @@ function App() {
               How it works
             </button>
           )}
+          <a className="how" href="#contact">
+            Contact
+          </a>
           <span className="spacer" />
           {user && (
             <button
@@ -227,14 +294,14 @@ function App() {
           <div className="hero">
             <section>
               <small>
-                <b /> SELF-DRIVE RENTALS
+                <b /> JAIPUR / SELF-DRIVE RENTALS
               </small>
               <h1>
                 Your trip.
                 <br />
                 <em>Your rules.</em>
               </h1>
-              <p>Pick your car, set your dates and hit the road.</p>
+              <p>Choose your dates and chat with our Jaipur team.</p>
             </section>
           </div>
           <main>
@@ -262,7 +329,7 @@ function App() {
               <div>
                 <CalendarDays />
                 <label>
-                  Pickup date & time
+                  Pickup · IST
                   <input
                     type="datetime-local"
                     required
@@ -277,7 +344,7 @@ function App() {
               <div>
                 <CalendarDays />
                 <label>
-                  Return date & time
+                  Return · IST
                   <input
                     type="datetime-local"
                     required
@@ -296,7 +363,7 @@ function App() {
             </form>
             <div id="list" className="row">
               <h2>
-                {searched ? "Available cars" : "Explore our fleet"}{" "}
+                {searched ? "Availability for your dates" : "Explore our fleet"}{" "}
                 <sup>{visible.length}</sup>
               </h2>
               <button className="outline" onClick={() => show("Filters")}>
@@ -340,6 +407,7 @@ function App() {
                   key={c.id}
                   onClick={() => {
                     select(c);
+                    setQuantity(1);
                     setImage(0);
                     show("Car details");
                   }}
@@ -349,12 +417,14 @@ function App() {
                   <article>
                     <h3>{c.name}</h3>
                     <Specs c={c} />
+                    <Availability car={c} start={start} end={end} />
+
                     <div className="row price">
                       <div>
                         <strong>{money(c.price)}</strong> / day
                       </div>
                       <i>
-                        <ArrowUpRight size={19} />
+                        <MessageCircle size={19} />
                       </i>
                     </div>
                   </article>
@@ -383,7 +453,7 @@ function App() {
               <img className="thumb" src={c.images[0]} />
               <div>
                 <h3>{c.name}</h3>
-                {money(c.price)} / day · {c.state}
+                {money(c.price)} / day · {c.units} vehicles · {c.state}
               </div>
               <button
                 className="outline"
@@ -398,39 +468,57 @@ function App() {
           ))}
         </main>
       ) : (
-        <main>
-          <div className="row">
-            <h2>{user?.admin ? "Bookings" : "My trips"}</h2>
-            <button className="outline" onClick={() => go("Trips")}>
-              Refresh
+        <Inbox
+          {...{ trips, user, run, focus, setFocus, go }}
+          reload={async () => setTrips(await api("bookings"))}
+        />
+      )}
+      <footer id="contact">
+        <section>
+          <div>
+            <h3>SSS Cars</h3>
+            <p>Self-drive rentals in Jaipur, Rajasthan</p>
+            <button
+              className="primary"
+              onClick={() => {
+                go("Explore");
+                setTimeout(
+                  () =>
+                    document
+                      .getElementById("list")
+                      ?.scrollIntoView({ behavior: "smooth" }),
+                  150,
+                );
+              }}
+            >
+              <MessageCircle size={18} />
+              Choose a car to chat
             </button>
           </div>
-          {user?.admin && (
-            <div className="box">
-              {trips.length} bookings ·{" "}
-              {trips.filter((t) => t.status === "active").length} active ·{" "}
-              {total("rent")} completed rental revenue · {total("fee")}{" "}
-              deductions
-            </div>
-          )}
-          {!trips.length && <p>No bookings yet.</p>}
-          {trips.map((t) => (
-            <Trip
-              key={t.id}
-              {...{
-                t,
-                run,
-                demo,
-                payment,
-                admin: user?.admin,
-                reload: () => load("Trips"),
-              }}
-            />
-          ))}
-        </main>
-      )}
-      <footer>
-        SSS Cars · Jaipur {demo && " · Demo mode — use sample documents only"}
+          <div>
+            <small>CONTACT US</small>
+            <a href={"tel:" + contacts.phone.replaceAll(" ", "")}>
+              <Phone />
+              {contacts.phone}
+            </a>
+            <a href={"mailto:" + contacts.email}>
+              <Mail />
+              {contacts.email}
+            </a>
+          </div>
+          <div>
+            <small>INSTAGRAM</small>
+            <a
+              target="_blank"
+              rel="noreferrer"
+              href={"https://instagram.com/" + contacts.instagram}
+            >
+              <Camera />@{contacts.instagram}
+              <ArrowUpRight />
+            </a>
+            <p>Sample contact details</p>
+          </div>
+        </section>
       </footer>
       {modal && (
         <div
@@ -454,14 +542,14 @@ function App() {
                     if (user) {
                       await api("auth/profile", data);
                       setUser(await api("auth/me"));
-                    } else
-                      setUser(
-                        await api(
-                          "auth/" +
-                            (modal === "Sign in" ? "login" : "register"),
-                          data,
-                        ),
+                    } else {
+                      const me = await api(
+                        "auth/" + (modal === "Sign in" ? "login" : "register"),
+                        data,
                       );
+                      setUser(me);
+                      if (me.admin) return load("Trips");
+                    }
                     show(
                       selected?.id && page === "Explore" ? "Car details" : null,
                     );
@@ -519,6 +607,10 @@ function App() {
                       ? run(async () => {
                           await api("auth/logout", {});
                           setUser(null);
+                          setTrips([]);
+                          setCounts({});
+                          setFocus(null);
+                          phoneRef.current = "";
                           select(null);
                           await load("Explore");
                         })
@@ -536,16 +628,17 @@ function App() {
             {modal === "How it works" && (
               <>
                 <p>
-                  1. Choose a car and pickup time in Jaipur. A reservation holds
-                  it for 15 minutes.
+                  1. Check Jaipur pickup and return times. Each vehicle has its
+                  own calendar.
                 </p>
                 <p>
-                  2. Upload your driving licence and photo ID. Pay the rental
-                  and refundable deposit.
+                  2. Send your phone number and a message. You can request
+                  multiple cars. Each request has a private conversation in My
+                  trips.
                 </p>
                 <p>
-                  3. Check My trips for approval. Bring both originals to
-                  pickup. Return the car for inspection and deposit settlement.
+                  3. Upload your licence and ID for review. Only a confirmed
+                  booking reserves a car. Bring both originals at pickup.
                 </p>
               </>
             )}
@@ -600,7 +693,7 @@ function App() {
                 </button>
               </form>
             )}
-            {modal === "Car details" && (
+            {modal === "Car details" && selected && (
               <>
                 <img className="detail" src={selected.images[image]} />
                 {selected.images.length > 1 && (
@@ -614,40 +707,140 @@ function App() {
                 )}
                 <h2>{selected.name}</h2>
                 <Specs c={selected} />
-                <p>
-                  {date(start)} → {date(end)}
-                </p>
-                <p>
-                  {money(selected.price)} × {days} days +{" "}
-                  {money(selected.deposit)} refundable deposit
-                </p>
-                <h3>Total {money(selected.price * days + selected.deposit)}</h3>
-                <p>
-                  Each started 24 hours counts as one day. Cancel before
-                  handover for a full refund. Inspection deductions may apply.
-                </p>
-                <button
-                  disabled={user?.admin || !(days > 0)}
-                  className="primary"
-                  onClick={() =>
-                    user
-                      ? run(async () => {
-                          await api("bookings", {
-                            car: selected.id,
-                            ...schedule(),
-                          });
-                          await load("Trips");
-                        })
-                      : show("Sign in")
-                  }
+                <form
+                  onSubmit={(e) => {
+                    const data = fields(e);
+                    if (!user) return show("Sign in");
+                    run(async () => {
+                      const list = await api("bookings", {
+                        car: selected.id,
+                        ...schedule(),
+                        phone: data.phone,
+                        message: data.message,
+                        quantity,
+                      });
+                      phoneRef.current = data.phone;
+                      setFocus(list[0].id);
+                      select(null);
+                      await load("Trips");
+                    });
+                  }}
                 >
-                  {user?.admin
-                    ? "Customer account required"
-                    : user
-                      ? "Reserve for 15 minutes"
-                      : "Sign in to reserve"}{" "}
-                  <ArrowRight />
-                </button>
+                  <div className="twocol">
+                    <label>
+                      Pickup · IST
+                      <input
+                        type="datetime-local"
+                        required
+                        value={start}
+                        onChange={(e) => {
+                          from(e.target.value);
+                          setQuantity(1);
+                        }}
+                      />
+                    </label>
+                    <label>
+                      Return · IST
+                      <input
+                        type="datetime-local"
+                        required
+                        value={end}
+                        onChange={(e) => {
+                          until(e.target.value);
+                          setQuantity(1);
+                        }}
+                      />
+                    </label>
+                  </div>
+                  <Availability car={selected} start={start} end={end} detail />
+                  {availability.count === 0 &&
+                    days > 0 &&
+                    Number.isFinite(availability.next) && (
+                      <button
+                        className="outline"
+                        type="button"
+                        onClick={() => {
+                          from(local(availability.next));
+                          until(
+                            local(availability.next + availability.duration),
+                          );
+                          setQuantity(1);
+                        }}
+                      >
+                        Start {short(availability.next)} instead
+                      </button>
+                    )}
+                  {availability.count > 0 &&
+                    days > 0 &&
+                    stamp(start) > Date.now() && (
+                      <>
+                        <label>
+                          Number of cars
+                          <select
+                            value={quantity}
+                            onChange={(e) => setQuantity(+e.target.value)}
+                          >
+                            {Array.from(
+                              { length: availability.count },
+                              (_, i) => (
+                                <option key={i}>{i + 1}</option>
+                              ),
+                            )}
+                          </select>
+                        </label>
+                        <strong>
+                          {money(selected.price * days * quantity)} estimated
+                          rent · {days} days
+                        </strong>
+                        {user && !user.admin && (
+                          <>
+                            <label>
+                              Contact number
+                              <input
+                                type="tel"
+                                required
+                                name="phone"
+                                defaultValue={
+                                  phoneRef.current || user.phone || ""
+                                }
+                                placeholder="+91 98765 43210"
+                              />
+                            </label>
+                            <label>
+                              Message the team
+                              <textarea
+                                required
+                                name="message"
+                                maxLength={1500}
+                                defaultValue={
+                                  "Hi, I’d like to book the " +
+                                  selected.name +
+                                  ". Can you confirm availability?"
+                                }
+                              />
+                            </label>
+                          </>
+                        )}
+                        <span className="hint">
+                          Only admin confirmation reserves a car. Upload your
+                          licence and ID in My trips after sending.
+                        </span>
+                        <button
+                          className="primary"
+                          disabled={
+                            user?.admin || quantity > availability.count
+                          }
+                        >
+                          <MessageCircle size={18} />
+                          {user?.admin
+                            ? "Customer account required"
+                            : user
+                              ? "Send request & chat"
+                              : "Sign in to message"}
+                        </button>
+                      </>
+                    )}
+                </form>
               </>
             )}
             {["Add car", "Edit car"].includes(modal) && (
@@ -661,7 +854,7 @@ function App() {
                       id: selected.id,
                       seats: +data.seats,
                       price: +data.price,
-                      deposit: +data.deposit,
+                      units: +data.units,
                       uploads: await Promise.all(files.map(toFile)),
                     });
                     await load("Manage fleet");
@@ -669,13 +862,13 @@ function App() {
                 }}
               >
                 {Object.entries({
-                  name: "Unique vehicle name",
+                  name: "Model name",
                   kind: "Body type",
                   gear: "Transmission",
                   fuel: "Fuel",
                   seats: "Seats",
                   price: "Daily rent (₹)",
-                  deposit: "Deposit (₹)",
+                  units: "Vehicles of this model (1–50)",
                 }).map(([k, label]) => (
                   <label key={k}>
                     {label}
@@ -683,11 +876,11 @@ function App() {
                       name={k}
                       required
                       type={
-                        ["seats", "price", "deposit"].includes(k)
+                        ["seats", "price", "units"].includes(k)
                           ? "number"
                           : "text"
                       }
-                      defaultValue={selected[k]}
+                      defaultValue={selected[k] ?? (k === "units" ? 1 : "")}
                     />
                   </label>
                 ))}
@@ -737,202 +930,397 @@ function Specs({ c }) {
     </div>
   );
 }
-function Trip({ t, run, demo, payment, admin, reload }) {
-  const { id, status: state } = t;
-  const act = (action, data = {}) =>
-    run(async () => {
-      await api("bookings/" + id, { action, ...data });
-      await reload();
-    });
-  const pay = () => run(() => payment(id));
+function Availability({ car, start, end, detail }) {
+  const { count, busy } = slots(car, start, end);
+  const current = car.calendar.filter(
+    (b) =>
+      Date.parse(b.start_at) <= Date.now() && Date.parse(b.end_at) > Date.now(),
+  );
+  const highlight = busy[0] || current[0] || car.calendar[0];
+  const valid = stamp(start) > Date.now() && stamp(start) < stamp(end);
   return (
-    <article className="box">
-      <div className="row">
-        <img className="thumb" src={t.image} />
-        <div>
-          <h3>{t.name}</h3>#{id.slice(0, 8)} · {money(t.rent + t.deposit)}
+    <div className="availability">
+      <span className={valid && count ? "free" : "taken"}>
+        <b />
+        {!valid
+          ? "Choose future dates"
+          : count
+            ? count + " of " + car.units + " available"
+            : "Fully booked for these dates"}
+      </span>
+      {!detail && highlight && (
+        <span>
+          <Clock size={14} />
+          {current.includes(highlight)
+            ? "Booked till " + short(highlight.end_at)
+            : "Booked " +
+              short(highlight.start_at) +
+              " – " +
+              short(highlight.end_at)}
+        </span>
+      )}
+      {detail && car.calendar.length > 0 && (
+        <div className="calendar">
+          <strong>Booked slots · IST</strong>
+          {car.calendar.map((b, i) => (
+            <span key={i}>
+              Car {b.unit} ·{" "}
+              {Date.parse(b.start_at) <= Date.now()
+                ? "Booked till "
+                : short(b.start_at) + " → "}
+              {short(b.end_at)}
+            </span>
+          ))}
         </div>
-        <strong>{status[state]}</strong>
+      )}
+    </div>
+  );
+}
+function Inbox({ trips, user, run, focus, setFocus, go, reload }) {
+  const [filter, setFilter] = useState("All"),
+    [search, setSearch] = useState("");
+  const matches = trips.filter(
+    (t) =>
+      (filter === "All" ||
+        (filter === "Pending" && t.status === "requested") ||
+        (filter === "Unread" && t.unread) ||
+        (filter === "Confirmed" && ["approved", "active"].includes(t.status)) ||
+        (filter === "History" &&
+          ["completed", "cancelled", "expired", "rejected"].includes(
+            t.status,
+          ))) &&
+      [t.driver, t.email, t.phone, t.name, t.id]
+        .join(" ")
+        .toLowerCase()
+        .includes(search.toLowerCase()),
+  );
+  const chosen = matches.find((t) => t.id === focus) || matches[0];
+  useEffect(() => {
+    if (chosen && chosen.id !== focus) setFocus(chosen.id);
+  }, [chosen?.id, focus]);
+  const active = trips.filter((t) => t.status === "active").length;
+  const pending = trips.filter((t) => t.status === "requested").length;
+  return (
+    <main className="inbox">
+      <div className="row">
+        <h2>{user.admin ? "Booking requests" : "My trips"}</h2>
+        <button
+          className="outline"
+          onClick={() => go(user.admin ? "Manage fleet" : "Explore")}
+        >
+          {user.admin ? "Manage fleet" : "+ Add another car"}
+        </button>
       </div>
       <p>
-        {date(t.start_at)} → {date(t.end_at)} · Jaipur
+        {pending} pending · {active} on the road ·{" "}
+        {trips.filter((t) => t.unread).length} unread chats{" "}
+        {user.admin &&
+          " · " +
+            trips.filter((t) => t.status === "completed").length +
+            " returned"}
       </p>
-      {admin && (
-        <p>
-          {t.driver} · {t.email}
-          <br />
-          {t.payment_id}
-        </p>
-      )}
-      {t.notes && (
-        <p>
-          {t.notes} · Deduction {money(t.fee)}
-        </p>
-      )}
-      {state === "held" && !admin && (
-        <>
-          <p>
-            Finish by {date(t.expires)}.{" "}
-            {demo
-              ? "Demo only. Upload sample images, never real IDs."
-              : "Upload JPEG, PNG or WebP images."}
-          </p>
-          {t.docs === 2 ? (
-            <button className="primary" onClick={pay}>
-              {demo ? "Simulate payment" : "Pay with Razorpay"}
-            </button>
-          ) : (
-            <form
-              onSubmit={(e) => {
-                const data = fields(e);
-                run(async () => {
-                  await api("documents/" + id, {
-                    licence: await toFile(data.licence),
-                    identity: await toFile(data.identity),
-                  });
-                  await reload();
-                });
+      <div className="chips">
+        {["All", "Pending", "Confirmed", "Unread", "History"].map((k) => (
+          <button
+            className={filter === k ? "chosen" : ""}
+            key={k}
+            onClick={() => setFilter(k)}
+          >
+            {k}
+          </button>
+        ))}
+      </div>
+      <div className="workspace">
+        <aside>
+          <input
+            type="search"
+            placeholder="Search car, name or phone"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          {matches.map((t) => (
+            <button
+              key={t.id}
+              className={"thread " + (chosen === t ? "selected" : "")}
+              onClick={() => {
+                setFocus(t.id);
+                if (innerWidth < 770)
+                  document
+                    .querySelector(".conversation")
+                    ?.scrollIntoView({ behavior: "smooth" });
               }}
             >
-              <label>
-                Driving licence
-                <input
-                  required
-                  type="file"
-                  name="licence"
-                  accept="image/jpeg,image/png,image/webp"
-                />
-              </label>
-              <label>
-                Photo ID
-                <input
-                  required
-                  type="file"
-                  name="identity"
-                  accept="image/jpeg,image/png,image/webp"
-                />
-              </label>
-              <button className="primary">
-                <ShieldCheck />
-                Submit documents
-              </button>
-            </form>
-          )}
-        </>
-      )}
-      {state === "approved" && (
-        <p>Bring your original licence and ID to pickup.</p>
-      )}
-      <div className="actions">
-        {admin && ["paid", "approved"].includes(state) && (
-          <>
-            {["licence", "identity"].map((k) => (
-              <a
-                target="_blank"
-                rel="noreferrer"
-                key={k}
-                href={"/api/documents/" + id + "/" + k}
-              >
-                View {k}
-              </a>
-            ))}
-            {state === "paid" ? (
-              <>
-                <button className="primary" onClick={() => act("approve")}>
-                  Approve
-                </button>
-                <button
-                  onClick={() => {
-                    const notes = prompt("Reason for rejection");
-                    if (notes) act("reject", { notes });
-                  }}
-                >
-                  Reject
-                </button>
-              </>
-            ) : (
-              <button
-                className="primary"
-                onClick={() =>
-                  confirm(
-                    "Checked original licence and ID, and ready to hand over?",
-                  ) && act("handover", { originals: true })
-                }
-              >
-                Verify originals & hand over
-              </button>
-            )}
-          </>
-        )}
-        {admin && state === "active" && (
-          <form
-            onSubmit={(e) => {
-              const data = fields(e);
-              act("complete", { notes: data.notes, fee: Number(data.fee) });
-            }}
-          >
-            <label>
-              Inspection notes
-              <input required name="notes" />
-            </label>
-            <label>
-              Deduction (₹)
-              <input
-                required
-                type="number"
-                min="0"
-                max={t.deposit}
-                defaultValue="0"
-                name="fee"
-              />
-            </label>
-            <button className="primary">Confirm return</button>
-          </form>
-        )}
-        {["held", "paid", "approved"].includes(state) && (
-          <button
-            className="outline"
-            onClick={() => confirm("Cancel this booking?") && act("cancel")}
-          >
-            Cancel booking
-          </button>
-        )}
-        {t.refund_due > 0 && (
-          <>
-            <p>
-              Refund {money(t.refund_due)} · {t.refund_status || "due"}{" "}
-              {t.refund_id}
-            </p>
-            {admin && !t.refund_status && (
-              <button
-                className="primary"
-                onClick={() =>
-                  confirm("Issue refund?") &&
-                  run(async () => {
-                    await api("payments/refund", { id });
-                    await reload();
-                  })
-                }
-              >
-                Issue refund
-              </button>
-            )}
-            {admin && t.refund_id && !demo && (
-              <button
-                onClick={() =>
-                  run(async () => {
-                    await api("payments/check", { id });
-                    await reload();
-                  })
-                }
-              >
-                Check refund
-              </button>
-            )}
-          </>
+              <img src={t.image} />
+              <div>
+                <strong>{user.admin ? t.driver : t.name}</strong>
+                {t.unread > 0 && <span className="badge">{t.unread}</span>}
+                <span>
+                  {user.admin ? t.name + " · " : ""}
+                  {short(t.start_at)}
+                </span>
+                <span>
+                  {status[t.status] || t.status} · #{t.id.slice(0, 6)}
+                </span>
+                <span>{t.preview}</span>
+              </div>
+            </button>
+          ))}
+        </aside>
+        {chosen ? (
+          <Conversation
+            key={chosen.id}
+            {...{ t: chosen, admin: user.admin, run, reload }}
+          />
+        ) : (
+          <div className="box">
+            <h3>No matching requests</h3>
+            <p>Choose a car to start a conversation, or check your filters.</p>
+          </div>
         )}
       </div>
-    </article>
+    </main>
+  );
+}
+function Conversation({ t, admin, run, reload }) {
+  const [chat, setChat] = useState([]),
+    [draft, write] = useState(""),
+    [problem, setProblem] = useState(""),
+    [review, setReview] = useState("");
+  const log = React.useRef();
+  const path = "bookings/" + t.id,
+    channel = path + "/chat";
+  const pending = t.status === "requested" || t.status === "paid",
+    open = pending || ["approved", "active"].includes(t.status);
+  const act = (action, data = {}) =>
+    run(async () => {
+      await api(path, { action, ...data });
+      setReview("");
+      await reload();
+    });
+  useEffect(() => {
+    let live = true;
+    const sync = async () => {
+      try {
+        const rows = await api(channel);
+        if (live) {
+          setChat((prev) => (prev.length > rows.length ? prev : rows));
+          setProblem("");
+        }
+      } catch (e) {
+        if (live) setProblem(e.message);
+      }
+    };
+    sync();
+    const timer = setInterval(sync, 3500);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [channel]);
+  useEffect(() => {
+    if (log.current) log.current.scrollTop = log.current.scrollHeight;
+  }, [chat.length]);
+  const read = async () => {
+    if (chat.length && t.unread) {
+      await api(channel, { read: chat.at(-1).id });
+      await reload();
+    }
+  };
+  return (
+    <section className="conversation">
+      <div className="carline">
+        <img src={t.image} />
+        <div>
+          <h3>{t.name}</h3>
+          <span>
+            #{t.id.slice(0, 6)} · {money(t.rent)} estimated rent
+          </span>
+        </div>
+        <strong>{status[t.status] || t.status}</strong>
+      </div>
+      <p className="period">
+        <CalendarDays size={18} />
+        {date(t.start_at)} → {date(t.end_at)} IST
+      </p>
+      {admin && (
+        <div className="driver">
+          <strong>{t.driver}</strong>
+          {t.phone && (
+            <a href={"tel:" + t.phone}>
+              <Phone size={16} />
+              {t.phone}
+            </a>
+          )}
+          <a href={"mailto:" + t.email}>{t.email}</a>
+          <span>Received {date(t.requested_at)}</span>
+        </div>
+      )}
+      {["approved", "active"].includes(t.status) && (
+        <p>Assigned car #{t.unit} · Bring original licence and ID at pickup.</p>
+      )}
+      {t.notes && <p>{t.notes}</p>}
+      <div className="row">
+        <h3>{admin ? "Customer chat" : "Chat with SSS Cars"}</h3>
+        {t.unread > 0 && <button onClick={() => run(read)}>Mark read</button>}
+      </div>
+      <div className="log" ref={log} role="log">
+        {chat.map((m) => (
+          <div key={m.id} className={m.mine ? "bubble mine" : "bubble"}>
+            {m.body}
+            <time>{short(m.created)}</time>
+          </div>
+        ))}
+        {problem && <p>{problem}</p>}
+      </div>
+      {open && (
+        <form
+          className="composer"
+          onSubmit={(e) => {
+            e.preventDefault();
+            run(async () => {
+              await api(channel, { message: draft });
+              write("");
+              setChat(await api(channel));
+              await read();
+            });
+          }}
+        >
+          <input
+            value={draft}
+            onChange={(e) => write(e.target.value)}
+            placeholder="Write a message…"
+            maxLength={1500}
+            required
+          />
+          <button className="primary" aria-label="Send message">
+            <Send size={18} />
+          </button>
+        </form>
+      )}
+      {pending && (
+        <div className="verification">
+          <strong>
+            <ShieldCheck size={18} /> Document review
+          </strong>
+          {!admin ? (
+            <>
+              <p>
+                {t.docs === 2
+                  ? "Both images submitted. Wait for admin confirmation."
+                  : "Upload your licence and photo ID for confirmation. Keep documents out of chat."}
+              </p>
+              <details open={t.docs !== 2}>
+                <summary>
+                  {t.docs === 2 ? "Replace documents" : "Upload images"}
+                </summary>
+                <form
+                  onSubmit={(e) => {
+                    const data = fields(e);
+                    run(async () => {
+                      await api("documents/" + t.id, {
+                        licence: await toFile(data.licence),
+                        identity: await toFile(data.identity),
+                      });
+                      await reload();
+                    });
+                  }}
+                >
+                  <label>
+                    Driving licence
+                    <input
+                      required
+                      type="file"
+                      name="licence"
+                      accept="image/jpeg,image/png,image/webp"
+                    />
+                  </label>
+                  <label>
+                    Photo ID
+                    <input
+                      required
+                      type="file"
+                      name="identity"
+                      accept="image/jpeg,image/png,image/webp"
+                    />
+                  </label>
+                  <button className="primary">Submit documents</button>
+                </form>
+              </details>
+            </>
+          ) : t.docs === 2 ? (
+            <div className="actions">
+              {["licence", "identity"].map((k) => (
+                <a
+                  key={k}
+                  target="_blank"
+                  rel="noreferrer"
+                  href={"/api/documents/" + t.id + "/" + k}
+                >
+                  View {k} ↗
+                </a>
+              ))}
+            </div>
+          ) : (
+            <p>Waiting for customer documents.</p>
+          )}
+        </div>
+      )}
+      <div className="actions">
+        {admin && pending && (
+          <>
+            <button
+              className="primary"
+              disabled={t.docs !== 2}
+              onClick={() =>
+                confirm(
+                  "Documents verified? Confirm this booking and assign an available car?",
+                ) && act("approve")
+              }
+            >
+              <Check size={16} />
+              Confirm booking
+            </button>
+            <button className="outline" onClick={() => setReview("reject")}>
+              Decline
+            </button>
+          </>
+        )}
+        {admin && t.status === "approved" && (
+          <button
+            className="primary"
+            onClick={() =>
+              confirm(
+                "Checked both original documents and ready to hand over?",
+              ) && act("handover", { originals: true })
+            }
+          >
+            Verify originals & hand over
+          </button>
+        )}
+        {admin && t.status === "active" && (
+          <button className="primary" onClick={() => setReview("complete")}>
+            Record return
+          </button>
+        )}
+        {((!admin && pending) || t.status === "approved") && (
+          <button
+            className="outline"
+            onClick={() => confirm("Cancel this request?") && act("cancel")}
+          >
+            Cancel {pending ? "request" : "booking"}
+          </button>
+        )}
+      </div>
+      {review && open && (
+        <form onSubmit={(e) => act(review, fields(e))}>
+          <label>
+            {review === "reject" ? "Reason for declining" : "Inspection notes"}
+            <input name="notes" required maxLength={499} />
+          </label>
+          <button>Submit</button>
+        </form>
+      )}
+    </section>
   );
 }
 createRoot(document.getElementById("root")).render(<App />);

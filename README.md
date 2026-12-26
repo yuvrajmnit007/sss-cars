@@ -15,13 +15,16 @@ Open [localhost:8080](http://localhost:8080). Create a customer account with **S
 
 Stop with `docker compose down`. Named volumes preserve records. Use `docker compose logs -f notifications` for event delivery diagnostics. The app binds to loopback. Only the gateway has a published port.
 
-## Try a trip
+## Booking and chat
 
-1. Choose future pickup and return times in the browser's local time zone. For a handover walkthrough pick a time five minutes ahead. Each started 24-hour period costs one day, up to 90 days.
-2. Reserve a vehicle. The database blocks overlapping active reservations, including holds. A hold expires after 15 minutes. Upload two sample JPEG, PNG or WebP files under 16 MB combined including base64 overhead. Simulate payment.
-3. In a separate browser profile sign in as admin. Review the licence and ID in Bookings. Reject with a reason or approve. A rejection or pre-handover cancellation creates a full refund due.
-4. Verify both originals from 15 minutes before pickup until scheduled return. Confirm handover. Record inspection notes at return, deduct at most the deposit and issue any outstanding refund. Refunds require admin action.
-5. Manage unique vehicles through Fleet. Upload up to six photos together. Updates replace the gallery when new images are selected. Maintenance and removal require resolving open trips. Removed cars remain in history. Booking totals use the reserved price.
+1. In **Fleet**, the manager creates one listing per model and sets the number of matching vehicles. Vehicle numbers are stable within a listing. Set the count to two for two identical cars. New local demo installations seed a two-car BMW listing. Existing inventories are preserved. Adding units is allowed with bookings open. Resolve all open requests and trips before reducing stock or removing the model.
+2. Choose pickup and return times in IST. Cards show how many cars can cover the entire interval. Occupied listings remain visible. Open one to see booked periods or move the trip to the next free period of the same length. Return time is exclusive. Daily estimates round up to 24 hours, with a 90-day maximum.
+3. Sign in, choose quantity, enter an Indian mobile number and message the manager. For multiple models use **Add another car**. Each vehicle gets a separate conversation and decision. Requests do not hold inventory. Other customers may still request those dates.
+4. In **My trips**, send follow-ups and upload both licence and ID photos. Each request needs its own images. Use JPEG, WebP or PNG under 16 MB total including encoding. Only the manager can retrieve the uploaded files. Avoid sensitive information in chat.
+5. Admin sign-in opens **Requests**. The list refreshes every five seconds and messages every 3.5 seconds. Search by phone, customer, car or request number. Review documents and confirm or decline. On approval the server locks the model, finds an available unit and checks a database exclusion constraint. If another manager took the last slot, discuss new dates with the customer and submit a new request. Unresolved requests expire at the scheduled end.
+6. Verify both originals from 15 minutes before pickup until scheduled return. Record inspection notes at return. Customers can cancel before handover. Completed conversations remain readable. The app does not collect or record payments.
+
+The footer contact placeholders live in the contacts object in web/main.jsx. Set the real phone, email and Instagram handle and remove the sample notice before launch. Existing demo data may include synthetic test requests and previous booking statuses. Historical database fields are retained. Upgrade an older running stack using `docker compose up -d --build --wait --remove-orphans` to retire the former checkout service. Back up the database before upgrading.
 
 ## Service design
 
@@ -31,18 +34,15 @@ The gateway serves Vite's build, verifies an HTTP-only JWT cookie, enforces Redi
 | --- | --- |
 | /api/auth | Registration, scrypt passwords, sessions, customer profile |
 | /api/fleet | Admin inventory, photos, 45-second Redis catalog cache, date search |
-| /api/bookings | PostgreSQL range exclusion, holds, review, handover and return |
+| /api/bookings | Private chat, inbox counts, PostgreSQL unit calendars, approval, handover and return |
 | /api/documents | Image validation, re-encoding and AES-GCM encryption with DOC_KEY |
-| /api/payments | Orders, checkout verification, capture webhooks and refunds |
 | /api/notifications | Kafka outbox publisher, consumer, customer inbox and optional delivery |
 
 Services share a PostgreSQL schema and a Docker image. Every status transition creates an outbox record in the same transaction. Kafka partitions on booking ID. The inbox deduplicates by event ID. An external notification may repeat after a crash. The notifications health check waits for group membership. Gateway /health checks Redis connectivity only.
 
 ## External integrations
 
-Use a separate fresh environment for provider testing. Keep DEMO=true on the local demo. Never expose it publicly. DEMO=false disables payment simulation and initial seed creation. Switching modes will not remove existing fixtures. Set SECURE_COOKIE=true behind HTTPS. Supply RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET and a separate RAZORPAY_WEBHOOK_SECRET in the test environment. Start with Razorpay test keys and automatic capture. Register payment.captured at the public HTTPS path /api/payments/webhook. Verify [Checkout](https://razorpay.com/docs/payments/payment-gateway/web-integration/standard/integration-steps/) and [webhook validation](https://razorpay.com/docs/webhooks/validate-test/) before accepting money.
-
-The server creates orders in paise, checks checkout signatures against the stored order, fetches payment details, and checks amount, currency and capture status. A late payment creates a refund due without reviving the reservation. Refund attempts are locked before contacting the provider. If the status reads reconcile, check the provider ledger against the payment ID before manually reconciling the record. Never blindly retry a potentially successful refund.
+Use DEMO=false with a clean production database to skip sample seeding. Switching the flag does not erase existing records. Set SECURE_COOKIE=true behind HTTPS. Chat and the customer inbox work without an external provider.
 
 Set SMTP_URL and MAIL_FROM for email. SMS_URL accepts a custom HTTPS relay with an Authorization Bearer SMS_TOKEN header and JSON fields to, text and eventId. Customers opt in through Profile. Verify ownership and consent before enabling outbound channels. Failed sends retry at ten-minute intervals for up to 24 hours. No outbound provider is needed for the in-app inbox.
 
@@ -58,11 +58,11 @@ npm run smoke
 npm run load
 ```
 
-The integration suite races 24 reservations, checks role boundaries and document access, payment replay, handover rules, inspection, refund replay, cancellation and Kafka delivery. Chrome exercises a mobile signup and checkout. The short load check issues 200 availability queries across 20 clients. These are local regression checks.
+The suite races three approvals for two identical vehicles. It checks private chat access, admin-only approval, multiple vehicles per account, adjacent time slots, document access, handover, return, cancellation and Kafka delivery. Chrome uses separate customer, manager and visitor contexts. The short load check issues 200 availability queries across 20 clients. Use a dedicated local test database and leave outbound providers disabled during tests.
 
 ## Before public deployment
 
-- Confirm pricing, location, rental terms, insurance, original-document procedures, cancellation and refund rules. Replace illustrative vehicle photos. Add retention and deletion workflows for identity records and restrict and audit document access.
+- Confirm pricing, location, rental terms, insurance, original-document procedures, cancellation rules. Replace illustrative vehicle photos. Add retention and deletion workflows for identity records and restrict and audit document access.
 - Use managed secrets and key rotation, HTTPS, isolated service credentials, authenticated internal traffic, admin MFA, verified contacts, session revocation, abuse protection and a security review. Replace the static single-host gateway setup with a load balancer and validated proxy IP handling before scaling.
 - Configure backups and restore drills, durable replicated infrastructure, indexed pagination, monitoring and alerting. Compose runs one PostgreSQL instance, Redis instance and Kafka broker. Benchmark realistic mixed traffic and failure recovery against a defined latency and availability target.
-- Run provider sandbox payments, delayed capture, payment failure, webhook redelivery, refund reconciliation, email and SMS delivery tests. Validate settlement and operational support before switching to live keys.
+- Test notification delivery, message retention, document review processes, overdue returns and support coverage before launch.
