@@ -22,3 +22,4 @@ begin
  return new;
 end $$;
 create or replace trigger booking_event after insert or update on bookings for each row execute function enqueue();
+alter table bookings add column if not exists refund_status text;
