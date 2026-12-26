@@ -33,4 +33,11 @@ app.use((e, r, s, next) => {
           : "Service unavailable",
   });
 });
-app.listen(3000);
+const server = app.listen(3000);
+process.once("SIGTERM", async () => {
+  setTimeout(() => process.exit(1), 8500).unref();
+  const closed = new Promise((resolve) => server.close(resolve));
+  await app.locals.shutdown?.();
+  await closed;
+  process.exit(0);
+});

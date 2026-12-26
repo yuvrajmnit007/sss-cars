@@ -7,12 +7,20 @@ const kafka = new Kafka({ clientId: "rentals", brokers: ["kafka:9092"] }),
   producer = kafka.producer(),
   consumer = kafka.consumer({ groupId: "customer-inbox" });
 const mail = env.SMTP_URL && nodemailer.createTransport(env.SMTP_URL);
+let ready = false;
+consumer.on(consumer.events.GROUP_JOIN, () => {
+  ready = true;
+});
+consumer.on(consumer.events.CRASH, () => {
+  ready = false;
+});
 async function worker() {
   const manager = kafka.admin();
   await manager.connect();
-  await manager.createTopics({
-    topics: [{ topic, numPartitions: 3, replicationFactor: 1 }],
-  });
+  if (!(await manager.listTopics()).includes(topic))
+    await manager.createTopics({
+      topics: [{ topic, numPartitions: 3, replicationFactor: 1 }],
+    });
   await manager.disconnect();
   await producer.connect();
   await consumer.connect();
@@ -90,6 +98,12 @@ async function worker() {
   }
 }
 export default (app) => {
+  app.get("/ready", (r, s) => s.status(ready ? 200 : 503).json({ ready }));
+  app.locals.shutdown = async () => {
+    ready = false;
+    await consumer.disconnect();
+    await producer.disconnect();
+  };
   worker().catch((e) => {
     console.error(e.message);
     process.exit(1);
