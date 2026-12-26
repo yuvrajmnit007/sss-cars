@@ -67,7 +67,7 @@ test("local demo booking lifecycle, race and access controls", async () => {
   };
   Object.assign(trip, {
     phone: "9876543210",
-    message: "Can I pick up in Jaipur?",
+    message: "Can I pick up in Tonk?",
   });
   const other = await call("auth/register", {
     name: "Second customer",
@@ -99,6 +99,8 @@ test("local demo booking lifecycle, race and access controls", async () => {
   const listing = (await admin("bookings")).body.find((t) => t.id === a.id);
   assert.equal(listing.phone, "+919876543210");
   assert.equal(listing.unread, 1);
+  assert.equal(listing.rent, 100);
+  assert.deepEqual(listing.breakdown, [{ label: "Hour", count: 1, rate: 100 }]);
   assert.equal(listing.preview, trip.message);
   assert.equal(
     (await admin(chat, { message: "Yes, please upload your documents" })).code,
@@ -146,6 +148,12 @@ test("local demo booking lifecycle, race and access controls", async () => {
   for (const t of later.body) {
     assert.equal((await user("documents/" + t.id, docs)).code, 200);
     assert.equal((await approve(t)).code, 200);
+    const early = await admin("bookings/" + t.id, {
+      action: "handover",
+      originals: true,
+    });
+    assert.equal(early.code, 409);
+    assert.match(early.body.error, /Handover opens.*IST/);
     assert.equal(
       (await user("bookings/" + t.id, { action: "cancel" })).code,
       200,

@@ -921,3 +921,114 @@ summary {
     gap: 3px;
   }
 }
+.bell {
+  position: relative;
+}
+.bell span {
+  position: absolute;
+  bottom: 21px;
+  left: 10px;
+  min-width: 17px;
+  border-radius: 20px;
+  padding: 2px 4px;
+  color: #131b13;
+  background: var(--lime);
+  font-size: 10px;
+}
+.liveToast {
+  position: fixed;
+  top: 82px;
+  right: 4%;
+  max-width: 92vw;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  color: white;
+  background: #182319;
+  padding: 16px 18px;
+  border: 1px solid #465440;
+  border-radius: 14px;
+  box-shadow: 0 8px 22px #142b1420;
+  text-align: left;
+}
+.liveToast svg:first-child {
+  color: var(--lime);
+}
+.liveToast span,
+.notice span {
+  display: block;
+  font-size: 12px;
+  margin-top: 3px;
+  font-weight: 550;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.liveToast div {
+  min-width: 0;
+}
+.notice {
+  display: block;
+  text-align: left;
+  width: 100%;
+  padding: 14px;
+  border-radius: 12px;
+  margin: 5px 0;
+}
+.notice.fresh {
+  background: #ebf7df;
+}
+.notice span {
+  color: #445141;
+}
+.rates {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+  margin: 0 0 16px;
+  padding: 12px 10px;
+  border-radius: 12px;
+  background: #f5f7f3;
+  font-size: 11px;
+  font-weight: 600;
+  color: #5a6558;
+}
+.rates strong {
+  display: block;
+  color: #111a10;
+  font-weight: 800;
+  font-size: 14px;
+  margin-top: 4px;
+}
+.box .rates {
+  min-width: min(310px, 68vw);
+  margin: 7px 0;
+}
+.card .price strong {
+  font-size: 15px;
+}
+.tariff,
+.schedule {
+  font-size: 13px;
+  line-height: 1.6;
+  color: #475a40;
+  margin: 8px 0 0;
+}
+.schedule {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #edf4e7;
+  padding: 12px;
+  border-radius: 12px;
+}
+@media (max-width: 390px) {
+  .rates strong {
+    font-size: 12px;
+  }
+  .rates {
+    padding: 10px 6px;
+  }
+}

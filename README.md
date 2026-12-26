@@ -1,6 +1,6 @@
 # SSS Cars
 
-A single-operator self-drive rental application with a React storefront and Node.js services. The demo uses Jaipur, INR, sample prices and illustrative Unsplash photographs. Use synthetic documents only.
+A single-operator self-drive rental application with a React storefront and Node.js services. The demo uses Tonk, INR, sample prices and illustrative Unsplash photographs. Use synthetic documents only.
 
 ## Start locally
 
@@ -18,13 +18,19 @@ Stop with `docker compose down`. Named volumes preserve records. Use `docker com
 ## Booking and chat
 
 1. In **Fleet**, the manager creates one listing per model and sets the number of matching vehicles. Vehicle numbers are stable within a listing. Set the count to two for two identical cars. New local demo installations seed a two-car BMW listing. Existing inventories are preserved. Adding units is allowed with bookings open. Resolve all open requests and trips before reducing stock or removing the model.
-2. Choose pickup and return times in IST. Cards show how many cars can cover the entire interval. Occupied listings remain visible. Open one to see booked periods or move the trip to the next free period of the same length. Return time is exclusive. Daily estimates round up to 24 hours, with a 90-day maximum.
+2. Choose pickup and return times in IST. Cards show how many cars can cover the entire interval. Occupied listings remain visible. Open one to see booked periods or move the trip to the next free period of the same length. Return time is exclusive. Rental duration is limited to 90 days.
 3. Sign in, choose quantity, enter an Indian mobile number and message the manager. For multiple models use **Add another car**. Each vehicle gets a separate conversation and decision. Requests do not hold inventory. Other customers may still request those dates.
 4. In **My trips**, send follow-ups and upload both licence and ID photos. Each request needs its own images. Use JPEG, WebP or PNG under 16 MB total including encoding. Only the manager can retrieve the uploaded files. Avoid sensitive information in chat.
-5. Admin sign-in opens **Requests**. The list refreshes every five seconds and messages every 3.5 seconds. Search by phone, customer, car or request number. Review documents and confirm or decline. On approval the server locks the model, finds an available unit and checks a database exclusion constraint. If another manager took the last slot, discuss new dates with the customer and submit a new request. Unresolved requests expire at the scheduled end.
+5. Admin sign-in opens **Requests**. Authenticated WebSocket events refresh requests and deliver messages and alerts. Search by phone, customer, car or request number. Review documents and confirm or decline. On approval the server locks the model, finds an available unit and checks a database exclusion constraint. If another manager took the last slot, discuss new dates with the customer and submit a new request. Unresolved requests expire at the scheduled end.
 6. Verify both originals from 15 minutes before pickup until scheduled return. Record inspection notes at return. Customers can cancel before handover. Completed conversations remain readable. The app does not collect or record payments.
 
 The footer contact placeholders live in the contacts object in web/main.jsx. Set the real phone, email and Instagram handle and remove the sample notice before launch. Existing demo data may include synthetic test requests and previous booking statuses. Historical database fields are retained. Upgrade an older running stack using `docker compose up -d --build --wait --remove-orphans` to retire the former checkout service. Back up the database before upgrading.
+
+## Tonk rates and alerts
+
+Pickup is in Tonk, Rajasthan. Fleet → Edit lets an admin set four INR rates. Day covers 08:00–20:00 IST and night covers 20:00–08:00 IST. Hourly and 24-hour blocks start at the current point of the trip. Each started block is charged in full. A day or night pass covers the remainder of that fixed window. The server computes the least expensive combination and stores the per-car estimate at request time. Existing bookings retain their previous quote. Initial sample hourly, day and night rates are 10%, 65% and 55% of the 24-hour price, rounded up to whole rupees.
+
+The gateway accepts same-origin WebSocket upgrades at /live with a signed session cookie. Preserve Host, Upgrade and Connection headers and allow long-lived connections in any reverse proxy. Postgres commits alert records with booking, document and chat updates. LISTEN/NOTIFY signals each booking service replica to deliver events only to the recipient. The bell shows the latest 100 alerts and reconnect reloads chat history. Desktop alerts are opt-in for supported browsers with the site open in the background. A closed browser has no push subscription.
 
 ## Service design
 

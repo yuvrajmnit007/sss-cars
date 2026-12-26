@@ -69,7 +69,7 @@ function slots(car, start, end) {
 const contacts = {
   phone: "+91 00000 00000",
   email: "hello@ssscars.example",
-  instagram: "sss_cars_jaipur_example",
+  instagram: "sss_cars_tonk_example",
 };
 const toFile = (f) =>
   new Promise((resolve, reject) => {
@@ -104,6 +104,34 @@ const status = {
   cancelled: "Cancelled",
   expired: "Expired",
 };
+import { bus, useLive, sendMessage, titles } from "./live.js";
+import { estimate } from "./rates.js";
+function Rates({ car }) {
+  return (
+    <div className="rates">
+      {[
+        ["Hourly", car.hourly],
+        ["Day", car.daytime],
+        ["Night", car.nightly],
+        ["24 hours", car.price],
+      ].map(([label, value]) => (
+        <div key={label}>
+          {label}
+          <strong>{money(value)}</strong>
+        </div>
+      ))}
+    </div>
+  );
+}
+function Breakdown({ parts }) {
+  return parts?.length ? (
+    <div className="tariff">
+      {parts
+        .map((p) => p.count + " × " + p.label + " (" + money(p.rate) + ")")
+        .join(" + ")}
+    </div>
+  ) : null;
+}
 function App() {
   const [user, setUser] = useState(),
     [cars, setCars] = useState([]),
@@ -114,17 +142,31 @@ function App() {
     [counts, setCounts] = useState({}),
     [focus, setFocus] = useState(),
     [quantity, setQuantity] = useState(1);
+  const { online, alerts, toast, notify, mark } = useLive(user, api);
+  const unread = alerts.filter((a) => !a.seen).length;
+  const [permission, permit] = useState(window.Notification?.permission);
+  const [inboxVersion, resetInbox] = useState(0);
+  const viewAlert = (a) =>
+    run(async () => {
+      notify(null);
+      await mark([a]);
+      resetInbox((v) => v + 1);
+      setFocus(a.booking);
+      await load("Trips");
+    });
   const phoneRef = React.useRef("");
   useEffect(() => {
     if (!user) return;
-    let active = true;
+    let active = true,
+      revision = 0;
     const sync = async () => {
+      const current = ++revision;
       try {
         const [summary, list] = await Promise.all([
           api("bookings/counts"),
           page === "Trips" ? api("bookings") : null,
         ]);
-        if (active) {
+        if (active && revision === current) {
           setCounts(summary);
           if (list) setTrips(list);
         }
@@ -133,10 +175,14 @@ function App() {
       }
     };
     sync();
-    const timer = setInterval(sync, 5000);
+    bus.addEventListener("connected", sync);
+    bus.addEventListener("update", sync);
+    bus.addEventListener("refresh", sync);
     return () => {
       active = false;
-      clearInterval(timer);
+      bus.removeEventListener("connected", sync);
+      bus.removeEventListener("update", sync);
+      bus.removeEventListener("refresh", sync);
     };
   }, [user, page]);
   useEffect(() => {
@@ -161,11 +207,13 @@ function App() {
     [end, until] = useState(initial(3)),
     [filter, setFilter] = useState({}),
     [trips, setTrips] = useState([]),
-    [messages, setMessages] = useState([]),
     [selected, select] = useState(),
     [image, setImage] = useState(0),
     [searched, setSearched] = useState(false);
   const availability = selected?.units ? slots(selected, start, end) : {};
+  const quote = selected?.units
+    ? estimate(selected, stamp(start), stamp(end))
+    : null;
   const days = Math.ceil((stamp(end) - stamp(start)) / 86400000);
   const schedule = () => ({
     start: new Date(stamp(start)).toISOString(),
@@ -269,14 +317,12 @@ function App() {
           {user && (
             <button
               aria-label="Notifications"
-              onClick={() =>
-                run(async () => {
-                  setMessages(await api("notifications"));
-                  show("Updates");
-                })
-              }
+              className="bell"
+              title={online ? "Live notifications" : "Reconnecting"}
+              onClick={() => show("Updates")}
             >
               <Bell size={19} />
+              {unread > 0 && <span>{unread}</span>}
             </button>
           )}
           <button
@@ -294,14 +340,14 @@ function App() {
           <div className="hero">
             <section>
               <small>
-                <b /> JAIPUR / SELF-DRIVE RENTALS
+                <b /> TONK / SELF-DRIVE RENTALS
               </small>
               <h1>
                 Your trip.
                 <br />
                 <em>Your rules.</em>
               </h1>
-              <p>Choose your dates and chat with our Jaipur team.</p>
+              <p>Choose your dates and chat with our Tonk team.</p>
             </section>
           </div>
           <main>
@@ -323,7 +369,7 @@ function App() {
               <div>
                 <MapPin />
                 <label>
-                  Pickup location<strong>Jaipur, Rajasthan</strong>
+                  Pickup location<strong>Tonk, Rajasthan</strong>
                 </label>
               </div>
               <div>
@@ -417,11 +463,12 @@ function App() {
                   <article>
                     <h3>{c.name}</h3>
                     <Specs c={c} />
+                    <Rates car={c} />
                     <Availability car={c} start={start} end={end} />
 
                     <div className="row price">
                       <div>
-                        <strong>{money(c.price)}</strong> / day
+                        <strong>Check dates</strong>
                       </div>
                       <i>
                         <MessageCircle size={19} />
@@ -453,7 +500,8 @@ function App() {
               <img className="thumb" src={c.images[0]} />
               <div>
                 <h3>{c.name}</h3>
-                {money(c.price)} / day · {c.units} vehicles · {c.state}
+                <Rates car={c} />
+                {c.units} vehicles · {c.state}
               </div>
               <button
                 className="outline"
@@ -469,6 +517,7 @@ function App() {
         </main>
       ) : (
         <Inbox
+          key={inboxVersion}
           {...{ trips, user, run, focus, setFocus, go }}
           reload={async () => setTrips(await api("bookings"))}
         />
@@ -477,7 +526,7 @@ function App() {
         <section>
           <div>
             <h3>SSS Cars</h3>
-            <p>Self-drive rentals in Jaipur, Rajasthan</p>
+            <p>Self-drive rentals in Tonk, Rajasthan</p>
             <button
               className="primary"
               onClick={() => {
@@ -628,7 +677,7 @@ function App() {
             {modal === "How it works" && (
               <>
                 <p>
-                  1. Check Jaipur pickup and return times. Each vehicle has its
+                  1. Check Tonk pickup and return times. Each vehicle has its
                   own calendar.
                 </p>
                 <p>
@@ -642,18 +691,44 @@ function App() {
                 </p>
               </>
             )}
-            {modal === "Updates" &&
-              (messages.length ? (
-                messages.map((m) => (
-                  <p key={m.id}>
-                    {m.booking.slice(0, 8)} · {status[m.status]}
-                    <br />
-                    {date(m.created)}
-                  </p>
-                ))
-              ) : (
-                <p>No updates yet.</p>
-              ))}
+            {modal === "Updates" && (
+              <>
+                <div className="row">
+                  <span className="hint">
+                    {online ? "Connected" : "Reconnecting…"}
+                  </span>
+                  {unread > 0 && (
+                    <button onClick={() => run(() => mark(alerts))}>
+                      Mark all read
+                    </button>
+                  )}
+                </div>
+                {permission === "default" && (
+                  <button
+                    className="outline"
+                    onClick={async () =>
+                      permit(await Notification.requestPermission())
+                    }
+                  >
+                    Enable browser alerts
+                  </button>
+                )}
+                {!alerts.length && <p>No updates yet.</p>}
+                {alerts.map((a) => (
+                  <button
+                    key={a.id}
+                    className={"notice " + (a.seen ? "" : "fresh")}
+                    onClick={() => viewAlert(a)}
+                  >
+                    <strong>{titles[a.kind]}</strong>
+                    <span>
+                      {a.name} · #{a.booking.slice(0, 6)} · {date(a.created)}
+                    </span>
+                    {a.body && <span>{a.body}</span>}
+                  </button>
+                ))}
+              </>
+            )}
             {modal === "Filters" && (
               <form
                 onSubmit={(e) => {
@@ -707,6 +782,11 @@ function App() {
                 )}
                 <h2>{selected.name}</h2>
                 <Specs c={selected} />
+                <Rates car={selected} />
+                <p>
+                  Day 8 AM–8 PM · Night 8 PM–8 AM IST. Partial hours round up.
+                  We apply the lowest combination for your dates.
+                </p>
                 <form
                   onSubmit={(e) => {
                     const data = fields(e);
@@ -788,10 +868,17 @@ function App() {
                             )}
                           </select>
                         </label>
-                        <strong>
-                          {money(selected.price * days * quantity)} estimated
-                          rent · {days} days
-                        </strong>
+                        {quote ? (
+                          <div>
+                            <strong>
+                              {money(quote.total * quantity)} estimated rent ·{" "}
+                              {quantity} car(s)
+                            </strong>
+                            <Breakdown parts={quote.parts} />
+                          </div>
+                        ) : (
+                          <p>Choose up to 90 days.</p>
+                        )}
                         {user && !user.admin && (
                           <>
                             <label>
@@ -828,7 +915,9 @@ function App() {
                         <button
                           className="primary"
                           disabled={
-                            user?.admin || quantity > availability.count
+                            !quote ||
+                            user?.admin ||
+                            quantity > availability.count
                           }
                         >
                           <MessageCircle size={18} />
@@ -854,6 +943,9 @@ function App() {
                       id: selected.id,
                       seats: +data.seats,
                       price: +data.price,
+                      hourly: +data.hourly,
+                      daytime: +data.daytime,
+                      nightly: +data.nightly,
                       units: +data.units,
                       uploads: await Promise.all(files.map(toFile)),
                     });
@@ -867,7 +959,10 @@ function App() {
                   gear: "Transmission",
                   fuel: "Fuel",
                   seats: "Seats",
-                  price: "Daily rent (₹)",
+                  hourly: "Per hour (₹)",
+                  daytime: "Day · 8 AM–8 PM (₹)",
+                  nightly: "Night · 8 PM–8 AM (₹)",
+                  price: "24 hours (₹)",
                   units: "Vehicles of this model (1–50)",
                 }).map(([k, label]) => (
                   <label key={k}>
@@ -876,7 +971,14 @@ function App() {
                       name={k}
                       required
                       type={
-                        ["seats", "price", "units"].includes(k)
+                        [
+                          "seats",
+                          "hourly",
+                          "daytime",
+                          "nightly",
+                          "price",
+                          "units",
+                        ].includes(k)
                           ? "number"
                           : "text"
                       }
@@ -907,6 +1009,22 @@ function App() {
             )}
           </section>
         </div>
+      )}
+      {toast && (
+        <button
+          className="liveToast"
+          role="status"
+          onClick={() => viewAlert(toast)}
+        >
+          <Bell size={19} />
+          <div>
+            <strong>{titles[toast.kind]}</strong>
+            <span>
+              {toast.name} · #{toast.booking.slice(0, 6)}
+            </span>
+          </div>
+          <ChevronRight size={16} />
+        </button>
       )}
       {busy && <div className="wait">Working…</div>}
       {error && (
@@ -1081,6 +1199,40 @@ function Inbox({ trips, user, run, focus, setFocus, go, reload }) {
     </main>
   );
 }
+function Handover({ t, act }) {
+  const [now, tick] = useState(Date.now);
+  const opens = Date.parse(t.start_at) - 900000,
+    closes = Date.parse(t.end_at);
+  useEffect(() => {
+    const boundary = now < opens ? opens : closes;
+    if (now >= boundary) return;
+    const timer = setTimeout(
+      () => tick(Date.now()),
+      Math.min(86400000, boundary - now + 100),
+    );
+    return () => clearTimeout(timer);
+  }, [now, opens, closes]);
+  if (now >= closes)
+    return <p>Return time passed. Create a new booking for this trip.</p>;
+  if (now < opens)
+    return (
+      <div className="schedule">
+        <Clock size={18} /> Handover opens {date(opens)} IST, 15 minutes before
+        pickup.
+      </div>
+    );
+  return (
+    <button
+      className="primary"
+      onClick={() =>
+        confirm("Checked both original documents and ready to hand over?") &&
+        act("handover", { originals: true })
+      }
+    >
+      Verify originals & hand over
+    </button>
+  );
+}
 function Conversation({ t, admin, run, reload }) {
   const [chat, setChat] = useState([]),
     [draft, write] = useState(""),
@@ -1094,6 +1246,7 @@ function Conversation({ t, admin, run, reload }) {
   const act = (action, data = {}) =>
     run(async () => {
       await api(path, { action, ...data });
+      bus.dispatchEvent(new Event("refresh"));
       setReview("");
       await reload();
     });
@@ -1111,10 +1264,28 @@ function Conversation({ t, admin, run, reload }) {
       }
     };
     sync();
-    const timer = setInterval(sync, 3500);
+    function receive({ detail: a }) {
+      if (a.booking === t.id && a.message_id)
+        setChat((prev) =>
+          prev.some((m) => m.id === a.message_id)
+            ? prev
+            : [
+                ...prev,
+                {
+                  id: a.message_id,
+                  body: a.body,
+                  created: a.sent,
+                  mine: false,
+                },
+              ].sort((x, y) => Number(x.id) - Number(y.id)),
+        );
+    }
+    bus.addEventListener("connected", sync);
+    bus.addEventListener("update", receive);
     return () => {
       live = false;
-      clearInterval(timer);
+      bus.removeEventListener("connected", sync);
+      bus.removeEventListener("update", receive);
     };
   }, [channel]);
   useEffect(() => {
@@ -1138,6 +1309,8 @@ function Conversation({ t, admin, run, reload }) {
         </div>
         <strong>{status[t.status] || t.status}</strong>
       </div>
+      <Breakdown parts={t.breakdown} />
+      <p>Tonk, Rajasthan</p>
       <p className="period">
         <CalendarDays size={18} />
         {date(t.start_at)} → {date(t.end_at)} IST
@@ -1155,8 +1328,13 @@ function Conversation({ t, admin, run, reload }) {
           <span>Received {date(t.requested_at)}</span>
         </div>
       )}
-      {["approved", "active"].includes(t.status) && (
+      {t.status === "approved" && (
         <p>Assigned car #{t.unit} · Bring original licence and ID at pickup.</p>
+      )}
+      {t.handed_at && (
+        <p>
+          Car #{t.unit} handed over {date(t.handed_at)} IST
+        </p>
       )}
       {t.notes && <p>{t.notes}</p>}
       <div className="row">
@@ -1178,9 +1356,13 @@ function Conversation({ t, admin, run, reload }) {
           onSubmit={(e) => {
             e.preventDefault();
             run(async () => {
-              await api(channel, { message: draft });
+              const row = await sendMessage(t.id, draft);
+              setChat((prev) =>
+                prev.some((m) => m.id === row.id) ? prev : [...prev, row],
+              );
+              bus.dispatchEvent(new Event("refresh"));
               write("");
-              setChat(await api(channel));
+
               await read();
             });
           }}
@@ -1285,18 +1467,7 @@ function Conversation({ t, admin, run, reload }) {
             </button>
           </>
         )}
-        {admin && t.status === "approved" && (
-          <button
-            className="primary"
-            onClick={() =>
-              confirm(
-                "Checked both original documents and ready to hand over?",
-              ) && act("handover", { originals: true })
-            }
-          >
-            Verify originals & hand over
-          </button>
-        )}
+        {admin && t.status === "approved" && <Handover t={t} act={act} />}
         {admin && t.status === "active" && (
           <button className="primary" onClick={() => setReview("complete")}>
             Record return
