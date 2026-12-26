@@ -7,11 +7,11 @@ export default (app) => {
     const id = r.params.id;
     await tx(async (c) => {
       const [b] = await query(
-        "select id from bookings where id=$1 and customer=$2 and status='held' and expires>now() and order_id is null for update",
+        "select id from bookings where id=$1 and customer=$2 and status='requested' and end_at>now() for update",
         [id, r.user.id],
         c,
       );
-      check(b, "Hold expired or locked", 409);
+      check(b, "Request closed", 409);
       for (const kind of ["licence", "identity"]) {
         const iv = randomBytes(12),
           cipher = createCipheriv("aes-256-gcm", key, iv);

@@ -64,7 +64,7 @@ export function dates({ start, end }) {
 }
 export const expire = (c) =>
   query(
-    "update bookings set status='expired' where status='held' and expires<=now()",
+    "update bookings set status='expired' where (status='requested' and end_at<=now()) or (status='held' and expires<=now())",
     [],
     c,
   );

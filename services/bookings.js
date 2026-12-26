@@ -1,23 +1,74 @@
 import { query, tx, admin, check, login, dates, expire } from "../lib.js";
+const message = (value) => {
+  check(
+    typeof value === "string" &&
+      value.trim().length > 0 &&
+      value.length <= 1500,
+    "Enter a message up to 1500 characters",
+  );
+  return value.trim();
+};
+async function free(c, car, start, end) {
+  const rows = await query(
+    `select n from cars cross join lateral generate_series(1,units) n
+ where id=$1 and state='available' and not exists(
+ select 1 from bookings where car=$1 and unit=n and status in ('paid','approved','active')
+ and tstzrange(start_at,end_at)&&tstzrange($2,$3)) order by n`,
+    [car, start, end],
+    c,
+  );
+  return rows.map((x) => x.n);
+}
+async function owned(r, c) {
+  const [b] = await query(
+    "select id,status,customer from bookings where id=$1 and (customer=$2 or $3)",
+    [r.params.id, r.user.id, r.user.admin],
+    c,
+  );
+  check(b, "Unknown request", 404);
+  return b;
+}
+const summary = `select b.id,b.car,b.start_at,b.end_at,b.status,b.rent,b.notes,b.requested_at,b.unit,b.phone,c.name,c.images[1] as image,u.email,u.name as driver,
+ (select count(*)::int from documents d where d.booking=b.id) as docs,
+ (select count(*)::int from chat m where m.booking=b.id and m.sender<>$1 and not seen) as unread,
+ (select body from chat m where m.booking=b.id order by id desc limit 1) as preview
+ from bookings b join cars c on b.car=c.id join users u on b.customer=u.id
+ where b.customer=$1 or $2 order by (b.status='requested') desc,b.requested_at desc`;
 export default (app) => {
   setInterval(() => expire().catch(console.error), 15000);
-  app.get("/api/bookings", async (r, s) => {
+  app.use("/api/bookings", (r, s, next) => {
     login(r);
+    next();
+  });
+  app.get("/api/bookings", async (r, s) =>
+    s.json(await query(summary, [r.user.id, r.user.admin])),
+  );
+  app.get("/api/bookings/counts", async (r, s) => {
     s.json(
-      await query(
-        `select b.*,c.name,c.images[1] as image,u.email,u.name as driver,
- (select count(*)::int from documents d where d.booking=b.id) as docs
- from bookings b join cars c on b.car=c.id join users u on b.customer=u.id
- where customer=$1 or $2 order by expires desc`,
-        [r.user.id, r.user.admin],
-      ),
+      (
+        await query(
+          `select count(*) filter(where status='requested')::int as pending,
+ count(*) filter(where exists(select from chat where booking=b.id and sender<>$1 and not seen))::int as unread
+ from bookings b where customer=$1 or $2`,
+          [r.user.id, r.user.admin],
+        )
+      )[0],
     );
   });
   app.post("/api/bookings", async (r, s) => {
-    login(r);
     check(!r.user.admin, "Use a customer account", 403);
-    const { car, start, end } = r.body,
-      days = dates(r.body);
+    const { car, start, end, quantity = 1 } = r.body,
+      days = dates(r.body),
+      body = message(r.body.message);
+    const phone = String(r.body.phone || "").replace(/[ ()-]/g, "");
+    check(
+      /^(?:\+91)?[6-9]\d{9}$/.test(phone),
+      "Enter a valid Indian mobile number",
+    );
+    check(
+      Number.isInteger(quantity) && quantity >= 1 && quantity <= 50,
+      "Invalid quantity",
+    );
     s.json(
       await tx(async (c) => {
         const [vehicle] = await query(
@@ -26,44 +77,127 @@ export default (app) => {
           c,
         );
         check(vehicle, "Car unavailable", 409);
-        await expire(c);
-        return (
-          await query(
-            "insert into bookings(customer,car,start_at,end_at,rent,deposit) values($1,$2,$3,$4,$5,$6) returning *",
-            [r.user.id, car, start, end, vehicle.price * days, vehicle.deposit],
+        const units = await free(c, car, start, end);
+        const [open] = await query(
+          "select count(*)::int as total from bookings where customer=$1 and car=$2 and status='requested' and tstzrange(start_at,end_at)&&tstzrange($3,$4)",
+          [r.user.id, car, start, end],
+          c,
+        );
+        check(
+          units.length >= quantity + open.total,
+          "Not enough cars for this time. Check existing requests or change dates.",
+          409,
+        );
+        const requests = [];
+        for (let i = 0; i < quantity; i++) {
+          const [b] = await query(
+            "insert into bookings(customer,car,start_at,end_at,rent,phone,unit,status) values($1,$2,$3,$4,$5,$6,$7,'requested') returning id,status",
+            [
+              r.user.id,
+              car,
+              start,
+              end,
+              vehicle.price * days,
+              "+91" + phone.slice(-10),
+              units[i],
+            ],
             c,
-          )
-        )[0];
+          );
+          await query(
+            "insert into chat(booking,sender,body) values($1,$2,$3)",
+            [b.id, r.user.id, body],
+            c,
+          );
+          requests.push(b);
+        }
+        return requests;
       }),
     );
   });
+  app.get("/api/bookings/:id/chat", async (r, s) => {
+    await owned(r);
+    s.json(
+      await query(
+        `select id,body,created,sender=$2 as mine from chat where booking=$1 order by id`,
+        [r.params.id, r.user.id],
+      ),
+    );
+  });
+  app.post("/api/bookings/:id/chat", async (r, s) => {
+    const b = await owned(r);
+    if (r.body.read)
+      await query(
+        "update chat set seen=true where booking=$1 and sender<>$2 and id<=$3",
+        [b.id, r.user.id, r.body.read],
+      );
+    else {
+      check(
+        ["requested", "approved", "active", "paid"].includes(b.status),
+        "This conversation has closed",
+        409,
+      );
+      await query("insert into chat(booking,sender,body) values($1,$2,$3)", [
+        b.id,
+        r.user.id,
+        message(r.body.message),
+      ]);
+    }
+    s.json({});
+  });
   app.post("/api/bookings/:id", async (r, s) => {
-    login(r);
-    const { action, originals, fee = 0, notes = "" } = r.body;
+    const { action, originals, notes = "" } = r.body;
+    if (action !== "cancel") admin(r);
     s.json(
       await tx(async (c) => {
+        await owned(r, c);
         const [b] = await query(
           "select * from bookings where id=$1 for update",
           [r.params.id],
           c,
         );
-        check(
-          b && (r.user.admin || r.user.id === b.customer),
-          "Unknown booking",
-          404,
-        );
-        if (action !== "cancel") admin(r);
         const transitions = {
-          cancel: ["cancelled", "held", "paid", "approved"],
-          approve: ["approved", "paid"],
-          reject: ["rejected", "paid"],
+          cancel: ["cancelled", "requested", "approved", "paid"],
+          approve: ["approved", "requested", "paid"],
+          reject: ["rejected", "requested", "paid"],
           handover: ["active", "approved"],
           complete: ["completed", "active"],
         };
         const [status, ...from] = Object.hasOwn(transitions, action)
           ? transitions[action]
           : [];
-        check(from.includes(b.status), "Invalid booking transition", 409);
+        check(
+          from.includes(b.status),
+          "Request already processed or action unavailable",
+          409,
+        );
+        let unit = b.unit;
+        if (action === "approve") {
+          check(+b.end_at > Date.now(), "Requested period has ended", 409);
+          check(
+            (
+              await query(
+                "select kind from documents where booking=$1",
+                [b.id],
+                c,
+              )
+            ).length === 2,
+            "Wait for licence and ID uploads",
+            409,
+          );
+          const [vehicle] = await query(
+            "select * from cars where id=$1 and state='available' for update",
+            [b.car],
+            c,
+          );
+          check(vehicle, "Car unavailable", 409);
+          if (b.status === "requested")
+            [unit] = await free(c, b.car, b.start_at, b.end_at);
+          check(
+            unit,
+            "All vehicles booked for this slot. Discuss another time in chat.",
+            409,
+          );
+        }
         if (action === "handover")
           check(
             originals === true &&
@@ -71,26 +205,13 @@ export default (app) => {
               Date.now() < +b.end_at,
             "Verify originals within the pickup window",
           );
-        check(
-          Number.isInteger(fee) &&
-            fee >= 0 &&
-            fee <= b.deposit &&
-            (!fee || action === "complete") &&
-            typeof notes === "string" &&
-            notes.length < 500,
-        );
+        check(typeof notes === "string" && notes.length < 500);
         if (action === "complete" || action === "reject")
           check(notes.trim(), "Provide inspection or rejection notes");
-        const refund =
-          action === "complete"
-            ? b.deposit - fee
-            : b.payment_id && ["cancel", "reject"].includes(action)
-              ? b.rent + b.deposit
-              : 0;
         return (
           await query(
-            "update bookings set status=$2,fee=$3,notes=$4,refund_due=$5 where id=$1 returning *",
-            [b.id, status, fee, notes, refund],
+            "update bookings set status=$2,notes=$3,unit=$4 where id=$1 returning id,status,unit",
+            [b.id, status, notes, unit],
             c,
           )
         )[0];

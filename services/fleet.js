@@ -5,22 +5,35 @@ export default (app, cache) => {
       admin(r);
       return s.json(await query("select * from cars order by name"));
     }
-    let cars = JSON.parse(await cache.get("cars").catch(() => null));
+    let cars = JSON.parse(await cache.get("catalog-v2").catch(() => null));
     if (!cars) {
       cars = await query(
         "select * from cars where state='available' order by name",
       );
-      await cache.set("cars", JSON.stringify(cars), { EX: 45 }).catch(() => {});
+      await cache
+        .set("catalog-v2", JSON.stringify(cars), { EX: 45 })
+        .catch(() => {});
     }
-    if (r.query.start || r.query.end) {
-      dates(r.query);
-      const busy = await query(
-        "select car from bookings where (status in ('paid','approved','active') or status='held' and expires>now()) and tstzrange(start_at,end_at)&&tstzrange($1,$2)",
-        [r.query.start, r.query.end],
-      );
-      cars = cars.filter((c) => !busy.some((b) => b.car === c.id));
-    }
-    s.json(cars);
+    if (r.query.start || r.query.end) dates(r.query);
+    const slots = await query(
+      "select car,unit,start_at,end_at from bookings where status in ('paid','approved','active') and end_at>now() order by start_at",
+    );
+    s.json(
+      cars.map(({ deposit, ...car }) => {
+        const calendar = slots.filter((b) => b.car === car.id);
+        const busy = new Set(
+          calendar
+            .filter((b) =>
+              r.query.start
+                ? +b.start_at < Date.parse(r.query.end) &&
+                  +b.end_at > Date.parse(r.query.start)
+                : +b.start_at <= Date.now(),
+            )
+            .map((b) => b.unit),
+        );
+        return { ...car, calendar, available: car.units - busy.size };
+      }),
+    );
   });
   app.get("/api/fleet/photo/:id", async (r, s) => {
     const [p] = await query("select data from photos where id=$1", [
@@ -39,7 +52,7 @@ export default (app, cache) => {
       gear,
       seats,
       price,
-      deposit,
+      units,
       state,
       uploads = [],
     } = r.body;
@@ -47,9 +60,11 @@ export default (app, cache) => {
       [name, kind, fuel, gear].every(
         (v) => typeof v === "string" && v.trim() && v.length < 90,
       ) &&
-        [seats, price, deposit].every(
+        [seats, price, units].every(
           (v) => Number.isInteger(v) && v >= 0 && v <= 1000000,
         ) &&
+        units >= 1 &&
+        units <= 50 &&
         seats > 0 &&
         seats <= 20 &&
         price > 0 &&
@@ -66,11 +81,11 @@ export default (app, cache) => {
         c,
       );
       check(!id || old);
-      if (id && state !== "available")
+      if (id && (state !== "available" || units < old.units))
         check(
           !(
             await query(
-              "select 1 from bookings where car=$1 and status in ('held','paid','approved','active')",
+              "select 1 from bookings where car=$1 and status in ('requested','paid','approved','active')",
               [id],
               c,
             )
@@ -92,31 +107,21 @@ export default (app, cache) => {
         );
       if (!images.length) images = old?.images;
       check(images?.length, "Add at least one photo");
-      const args = [
-        name,
-        kind,
-        fuel,
-        gear,
-        seats,
-        price,
-        deposit,
-        state,
-        images,
-      ];
+      const args = [name, kind, fuel, gear, seats, price, units, state, images];
       if (id)
         await query(
-          "update cars set name=$1,kind=$2,fuel=$3,gear=$4,seats=$5,price=$6,deposit=$7,state=$8,images=$9 where id=$10",
+          "update cars set name=$1,kind=$2,fuel=$3,gear=$4,seats=$5,price=$6,units=$7,state=$8,images=$9 where id=$10",
           [...args, id],
           c,
         );
       else
         await query(
-          "insert into cars(name,kind,fuel,gear,seats,price,deposit,state,images) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+          "insert into cars(name,kind,fuel,gear,seats,price,units,state,images) values($1,$2,$3,$4,$5,$6,$7,$8,$9)",
           args,
           c,
         );
     });
-    await cache.del("cars").catch(() => {});
+    await cache.del("catalog-v2").catch(() => {});
     s.json({});
   });
 };

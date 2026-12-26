@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 const base = "http://127.0.0.1:8080/api/";
-assert.equal((await (await fetch(base + "payments/mode")).json()).demo, true);
+assert.equal((await (await fetch(new URL("/health", base))).json()).demo, true);
 const start = new Date(Date.now() + 86400000).toISOString(),
   end = new Date(Date.now() + 172800000).toISOString();
 const url = base + "fleet?" + new URLSearchParams({ start, end });

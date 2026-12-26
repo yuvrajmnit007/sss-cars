@@ -80,15 +80,6 @@ services:
       <<: *db
       ROLE: documents
       DOC_KEY: ${DOC_KEY}
-  payments:
-    <<: *service
-    environment:
-      <<: *db
-      ROLE: payments
-      DEMO: ${DEMO}
-      RAZORPAY_KEY_ID: ${RAZORPAY_KEY_ID}
-      RAZORPAY_KEY_SECRET: ${RAZORPAY_KEY_SECRET}
-      RAZORPAY_WEBHOOK_SECRET: ${RAZORPAY_WEBHOOK_SECRET}
   notifications:
     <<: *service
     healthcheck:

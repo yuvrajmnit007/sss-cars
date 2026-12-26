@@ -68,19 +68,8 @@ if (env.DEMO === "true")
   ]) {
     const src =
       "https://images.unsplash.com/photo-" + img + "?w=900&q=82&fit=crop";
-    const previous = {
-      "BMW 3 Series": "BMW M4",
-      "Mercedes-AMG GT": "Audi R8",
-      "Tesla Roadster": "Mercedes-Benz",
-      "Dodge Durango": "Jeep Wrangler",
-    };
-    if (previous[name])
-      await query(
-        "update cars set name=$1,kind=$2,fuel=$3,seats=$4 where name=$5 and images[1]=$6",
-        [name, kind, fuel, seats, previous[name], src],
-      );
     await query(
-      "insert into cars(name,kind,fuel,gear,seats,price,deposit,images) values($1,$2,$3,$4,$5,$6,5000,$7) on conflict do nothing",
+      "insert into cars(name,kind,fuel,gear,seats,price,units,images) values($1,$2,$3,$4,$5,$6,$8,$7) on conflict do nothing",
       [
         name,
         kind,
@@ -88,7 +77,8 @@ if (env.DEMO === "true")
         gear,
         seats,
         price,
-        ["https://images.unsplash.com/photo-" + img + "?w=900&q=82&fit=crop"],
+        [src],
+        name === "BMW 3 Series" ? 2 : 1,
       ],
     );
   }

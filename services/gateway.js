@@ -23,7 +23,9 @@ export default (app, cache) => {
     next();
   });
   app.use(express.static("dist"));
-  app.get("/health", (r, s) => s.json({ ok: cache.isReady }));
+  app.get("/health", (r, s) =>
+    s.json({ ok: cache.isReady, demo: env.DEMO === "true" }),
+  );
   app.post(["/api/auth/login", "/api/auth/register"], limit("login:", 15));
   app.use(
     "/api",
@@ -32,18 +34,13 @@ export default (app, cache) => {
     async (r, s) => {
       const service = r.path.split("/")[1];
       check(
-        [
-          "auth",
-          "fleet",
-          "bookings",
-          "documents",
-          "payments",
-          "notifications",
-        ].includes(service),
+        ["auth", "fleet", "bookings", "documents", "notifications"].includes(
+          service,
+        ),
         "Unknown route",
         404,
       );
-      if (r.method !== "GET" && r.path !== "/payments/webhook")
+      if (r.method !== "GET")
         check(r.get("x-sss") === "1", "Invalid request", 403);
       let user = null;
       try {
@@ -58,7 +55,6 @@ export default (app, cache) => {
         headers: {
           "content-type": "application/json",
           "x-user": JSON.stringify(user),
-          "x-razorpay-signature": r.get("x-razorpay-signature") || "",
         },
         body: r.body?.length ? r.body : undefined,
         signal: AbortSignal.timeout(18000),
